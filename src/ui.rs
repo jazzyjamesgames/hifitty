@@ -1,0 +1,315 @@
+//! Drawing. Fits an 80x25 console and grows from there.
+use crate::{
+    app::{App, Play, View, mmss},
+    plex::Track,
+    queue::Repeat,
+    theme::Theme,
+};
+use ratatui::{
+    Frame,
+    crossterm::event::KeyCode,
+    layout::{Constraint, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Clear, List, ListItem, ListState, Paragraph},
+};
+use unicode_width::UnicodeWidthStr;
+
+const HELP: &str = "\
+ 1 2 3 4 / Tab Playlists, Search, Queue, Albums
+ /             Search songs / filter albums
+ Enter         Open / play song
+ P             Play whole playlist or album
+ S             Shuffle whole playlist or album
+ A             Play the album this song is on
+ a / e         Add to end of queue / play next
+ d  J  K       Queue: remove, move down, up
+ c             Queue: go to current song
+ Space         Play / pause
+ Left Right    Previous / next song
+ ,  .          Seek back / forward 10 seconds
+ + -           Volume
+ s  r          Shuffle on/off, repeat mode
+ F5            Reload playlists and albums
+ q             Quit";
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let t = app.theme;
+    let area = f.area();
+    let [head, body, now, foot] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(3),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    let mut tabs = vec![Span::styled(" plextui ", Style::new().fg(t.accent).add_modifier(Modifier::BOLD))];
+    for (n, (v, name)) in View::ALL.into_iter().enumerate() {
+        let s = if app.view == v { t.selected() } else { Style::new() };
+        tabs.extend([Span::raw(" "), Span::styled(format!(" {} {name} ", n + 1), s)]);
+    }
+    f.render_widget(Line::from(tabs), head);
+    let used = 56;
+    if head.width > used {
+        let name = t.text(&app.plex.server_name).into_owned();
+        let right = Rect { x: head.x + used, width: head.width - used, ..head };
+        f.render_widget(Line::styled(format!("{name} "), Style::new().fg(t.muted)).right_aligned(), right);
+    }
+
+    app.page = body.height.saturating_sub(2) as usize;
+    match app.view {
+        View::Playlists | View::Albums => shelf(f, app, body),
+        View::Search => search(f, app, body),
+        View::Queue => queue(f, app, body),
+    }
+    now_playing(f, app, now);
+
+    let hint = match (&app.status, app.view) {
+        (Some((s, bad, _)), _) => {
+            Line::styled(format!(" {}", t.text(s)), Style::new().fg(if *bad { t.error } else { t.accent }))
+        }
+        (_, View::Albums) if app.typing => hints(&t, "type to filter albums  Enter/Down go to list"),
+        (_, View::Playlists | View::Albums) => {
+            if app.shelf().is_some_and(|s| s.open.is_some()) {
+                hints(&t, "P play all  S shuffle all  Enter play from here  a queue  Esc back  ? help")
+            } else {
+                hints(&t, "P play all  S shuffle all  Enter open  a queue  / find  ? help")
+            }
+        }
+        (_, View::Search) if app.typing => hints(&t, "type to search  Enter/Down go to results"),
+        (_, View::Search) => hints(&t, "Enter play  A play its album  e play next  a queue  / edit  ? help"),
+        (_, View::Queue) => hints(&t, "Enter jump to song  d remove  J/K move  s shuffle  ? help"),
+    };
+    f.render_widget(hint, foot);
+
+    if app.help {
+        let (w, h) = (52.min(area.width), 18.min(area.height));
+        let r = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
+        f.render_widget(Clear, r);
+        f.render_widget(Paragraph::new(HELP).block(block(&t, "Keys")), r);
+    }
+}
+
+fn hints<'a>(t: &Theme, s: &'a str) -> Line<'a> {
+    Line::styled(format!(" {s}"), Style::new().fg(t.muted))
+}
+
+fn block<'a>(t: &Theme, title: &str) -> Block<'a> {
+    Block::bordered()
+        .border_set(t.border())
+        .border_style(Style::new().fg(t.muted))
+        .title(Line::styled(format!(" {} ", t.text(title)), Style::new().fg(t.accent)))
+}
+
+fn columns(t: &Theme, tr: &Track, width: usize) -> String {
+    let time = format!("{:>7}", mmss(tr.duration_ms));
+    let w = width.saturating_sub(time.len());
+    if w < 40 {
+        return format!("{}{time}", t.fit(&format!("{} - {}", tr.title, tr.artist), w));
+    }
+    let (a, b) = if w >= 90 { (w * 4 / 10, w * 3 / 10) } else { (w * 11 / 20, w - w * 11 / 20 - 1) };
+    let mut s = format!("{} {}", t.fit(&tr.title, a), t.fit(&tr.artist, b));
+    if w >= 90 {
+        s += &format!(" {}", t.fit(&tr.album, w - a - b - 2));
+    }
+    s + &time
+}
+
+fn draw_list(f: &mut Frame, t: &Theme, area: Rect, title: &str, rows: Vec<ListItem>, at: &mut ListState) {
+    let l = List::new(rows).block(block(t, title)).highlight_style(t.selected());
+    f.render_stateful_widget(l, area, at);
+}
+
+/// Build only the rows near the visible part: playlists can hold thousands of songs.
+fn rows<'a, T>(items: &[T], at: &ListState, height: usize, row: impl Fn(usize, &T) -> ListItem<'a>) -> Vec<ListItem<'a>> {
+    let sel = at.selected().unwrap_or(0);
+    let lo = at.offset().min(sel).saturating_sub(height);
+    let hi = at.offset().max(sel) + 2 * height;
+    let it = items.iter().enumerate();
+    it.map(|(i, x)| if (lo..=hi).contains(&i) { row(i, x) } else { ListItem::new("") }).collect()
+}
+
+fn message(f: &mut Frame, t: &Theme, area: Rect, title: &str, text: &str) {
+    f.render_widget(Paragraph::new(format!(" {text}")).block(block(t, title)), area);
+}
+
+fn shelf(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let w = area.width.saturating_sub(2) as usize;
+    let h = area.height as usize;
+    let wait = if app.loading { " (loading)" } else { "" };
+    let albums = app.view == View::Albums;
+    let (typing, filter) = (app.typing, app.filter.clone());
+    let Some(s) = app.shelf() else { return };
+    if let Some((c, tracks)) = &s.open {
+        let by = if c.artist.is_empty() { String::new() } else { format!(" - {}", c.artist) };
+        let title = format!("{}{by} {} {} songs{wait}", c.title, t.dot, tracks.len());
+        let r = rows(tracks, &s.open_at, h, |_, x| ListItem::new(columns(&t, x, w)));
+        return draw_list(f, &t, area, &title, r, &mut s.open_at);
+    }
+    let name = if albums { "Albums" } else { "Playlists" };
+    let title = match (typing, filter.is_empty()) {
+        _ if !albums => format!("{name}{wait}"),
+        (true, _) => format!("{name}, filter: {filter}_"),
+        (_, false) => format!("{name}, filter: {filter} (Esc clears){wait}"),
+        _ => format!("{name}{wait}"),
+    };
+    match &s.items {
+        None => message(f, &t, area, &title, "Loading..."),
+        Some(p) if p.is_empty() => message(f, &t, area, &title, "Nothing here."),
+        Some(p) => {
+            let r = rows(p, &s.at, h, |_, x| {
+                if albums {
+                    let year = x.year.map_or("    ".into(), |y| format!("{y:>4}"));
+                    let info = format!(" {year} {:>4} songs", x.count);
+                    let room = w.saturating_sub(info.len() + 1);
+                    let a = room * 4 / 10;
+                    return ListItem::new(format!("{} {}{info}", t.fit(&x.artist, a), t.fit(&x.title, room - a)));
+                }
+                let info = format!("{:>6} songs {:>9}", x.count, mmss(x.duration_ms));
+                ListItem::new(format!("{}{info}", t.fit(&x.title, w.saturating_sub(info.len()))))
+            });
+            draw_list(f, &t, area, &title, r, &mut s.at);
+        }
+    }
+}
+
+fn search(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let [top, rest] = Layout::vertical([Constraint::Length(3), Constraint::Min(2)]).areas(area);
+    app.page = rest.height.saturating_sub(2) as usize;
+    let room = top.width.saturating_sub(4) as usize;
+    let mut shown = t.text(&app.input).into_owned();
+    while shown.width() > room {
+        shown.remove(0);
+    }
+    if app.typing {
+        f.set_cursor_position((top.x + 2 + shown.width() as u16, top.y + 1));
+    }
+    f.render_widget(Paragraph::new(format!(" {shown}")).block(block(&t, "Find a song")), top);
+    if app.found.is_empty() {
+        let text = match (app.searching, app.input.trim().is_empty()) {
+            (true, _) => "Searching...",
+            (_, true) => "Type a song title or an artist.",
+            _ => "No songs found.",
+        };
+        return message(f, &t, rest, "Songs", text);
+    }
+    let title = format!("Songs {} {}{}", t.dot, app.found.len(), if app.searching { " (searching)" } else { "" });
+    let w = rest.width.saturating_sub(2) as usize;
+    let r = rows(&app.found, &app.found_at, rest.height as usize, |_, x| ListItem::new(columns(&t, x, w)));
+    // While typing, no row is highlighted, so it is clear where keys go.
+    let mut none = ListState::default();
+    let at = if app.typing { &mut none } else { &mut app.found_at };
+    draw_list(f, &t, rest, &title, r, at);
+}
+
+fn queue(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let q = &app.queue;
+    if q.entries.is_empty() {
+        return message(f, &t, area, "Queue", "The queue is empty. Play a playlist or search for a song.");
+    }
+    let left: u64 = q.entries[q.current.unwrap_or(0)..].iter().map(|e| e.track.duration_ms).sum();
+    let place = q.current.map_or(0, |c| c + 1);
+    let title = format!("Queue {} {place}/{} {} {} left", t.dot, q.entries.len(), t.dot, mmss(left));
+    let w = (area.width as usize).saturating_sub(2 + 2 + 4);
+    let r = rows(&q.entries, &app.queue_at, area.height as usize, |i, e| {
+        let current = q.current == Some(i);
+        let mark = match (current, app.state) {
+            (true, Play::Playing) => t.play,
+            (true, Play::Paused) => t.pause,
+            (true, Play::Stopped) => t.stop,
+            _ => " ",
+        };
+        let ready = match app.cache.progress(&e.track.key) {
+            _ if e.failed => "  ! ".into(),
+            Some(100) => format!("  {} ", t.ready),
+            Some(p) => format!("{p:>3}%"),
+            None => "    ".into(),
+        };
+        let style = match (current, e.failed, q.current.is_some_and(|c| i < c)) {
+            (_, true, _) => Style::new().fg(t.error),
+            (true, ..) => Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+            (.., true) => Style::new().fg(t.muted),
+            _ => Style::new(),
+        };
+        ListItem::new(format!("{mark} {}{ready}", columns(&t, &e.track, w))).style(style)
+    });
+    draw_list(f, &t, area, &title, r, &mut app.queue_at);
+}
+
+/// Transport buttons. Each one does the same as its key.
+fn buttons(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let playing = app.state == Play::Playing;
+    let repeat = match app.queue.repeat {
+        Repeat::Off => "Repeat: off",
+        Repeat::All => "Repeat: all",
+        Repeat::One => "Repeat: one",
+    };
+    let mut all = vec![
+        ("|<", KeyCode::Left, false),
+        (if playing { "Pause" } else { "Play " }, KeyCode::Char(' '), playing),
+        (">|", KeyCode::Right, false),
+        ("Shuffle", KeyCode::Char('s'), app.queue.shuffle),
+        (repeat, KeyCode::Char('r'), app.queue.repeat != Repeat::Off),
+    ];
+    if app.shelf().is_some() {
+        all.push(("Play all", KeyCode::Char('P'), false));
+    }
+    app.buttons.clear();
+    let total: u16 = all.iter().map(|b| b.0.len() as u16 + 5).sum();
+    let mut x = area.x + area.width.saturating_sub(total) / 2;
+    for (label, key, on) in all {
+        let r = Rect { x, width: label.len() as u16 + 4, ..area };
+        if r.right() > area.right() {
+            break;
+        }
+        let style = if on { Style::new().fg(t.accent).add_modifier(Modifier::BOLD) } else { Style::new() };
+        f.render_widget(Line::styled(format!("[ {label} ]"), style), r);
+        app.buttons.push((r, key));
+        x = r.right() + 1;
+    }
+}
+
+fn now_playing(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let [top, bottom, row] = Layout::vertical([Constraint::Length(1); 3]).areas(area);
+    buttons(f, app, row);
+    let icon = match app.state {
+        Play::Playing => t.play,
+        Play::Paused => t.pause,
+        Play::Stopped => t.stop,
+    };
+    let modes = format!("vol {}% ", app.volume);
+    let [name, right] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(modes.len() as u16)]).areas(top);
+    f.render_widget(Line::styled(modes, Style::new().fg(t.muted)), right);
+    let Some(e) = app.queue.current() else {
+        return f.render_widget(Line::styled(format!(" {icon} Nothing playing"), Style::new().fg(t.muted)), name);
+    };
+    let tr = &e.track;
+    f.render_widget(
+        Line::from(vec![
+            Span::styled(format!(" {icon} {}", t.text(&tr.title)), Style::new().fg(t.accent).add_modifier(Modifier::BOLD)),
+            Span::raw(format!("  {}", t.text(&tr.artist))),
+            Span::styled(format!("  {}", t.text(&tr.album)), Style::new().fg(t.muted)),
+        ]),
+        name,
+    );
+    let pos = if app.state == Play::Stopped { 0 } else { app.position() };
+    let (a, b) = (format!(" {} ", mmss(pos)), format!(" {} ", mmss(tr.duration_ms)));
+    let w = (bottom.width as usize).saturating_sub(a.len() + b.len());
+    let full = (w as u64 * pos.min(tr.duration_ms) / tr.duration_ms.max(1)) as usize;
+    f.render_widget(
+        Line::from(vec![
+            Span::raw(a),
+            Span::styled(t.bar_full.repeat(full), Style::new().fg(t.accent)),
+            Span::styled(t.bar_empty.repeat(w - full), Style::new().fg(t.muted)),
+            Span::raw(b),
+        ]),
+        bottom,
+    );
+}
