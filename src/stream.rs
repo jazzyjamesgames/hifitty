@@ -278,7 +278,7 @@ struct Inner {
     items: Vec<Item>,
     /// Upcoming songs in play order.
     ahead: Vec<Wanted>,
-    /// Songs to hold on to but not fetch: the current one and the one before it.
+    /// Songs to hold on to but not fetch: the one before the current one, then the current one.
     keep: Vec<String>,
     foreground: Option<Arc<Download>>,
 }
@@ -341,7 +341,9 @@ impl Cache {
             wanted
         });
         i.set_holds();
-        if i.foreground.as_ref().is_some_and(|f| !f.settled()) {
+        // Wait for the current song to finish downloading, or indeed to begin.
+        let begun = i.keep.last().is_none_or(|k| i.items.iter().any(|x| x.key == *k));
+        if !begun || i.foreground.as_ref().is_some_and(|f| !f.settled()) {
             return;
         }
         // One at a time, in play order. A song that failed is left for playback to deal with.

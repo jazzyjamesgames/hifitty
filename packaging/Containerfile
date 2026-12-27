@@ -1,0 +1,67 @@
+# Cross-compiles for every supported architecture. Debian 12 keeps the glibc requirement low.
+FROM docker.io/library/rust:1-bookworm
+RUN for a in arm64 armhf i386 ppc64el; do dpkg --add-architecture $a; done && apt-get update \
+ && apt-get install -y --no-install-recommends \
+    gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
+    gcc-i686-linux-gnu libc6-dev-i386-cross gcc-powerpc64le-linux-gnu libc6-dev-ppc64el-cross \
+    gcc-powerpc-linux-gnu libc6-dev-powerpc-cross gcc-powerpc64-linux-gnu libc6-dev-ppc64-cross \
+    libasound2-dev libasound2-dev:arm64 libasound2-dev:armhf libasound2-dev:i386 libasound2-dev:ppc64el \
+    pkg-config qemu-user file \
+ && rm -rf /var/lib/apt/lists/*
+
+# Debian has no ALSA packages for big-endian PowerPC, so build the library to link against.
+RUN cd /tmp && curl -fsSLO https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.8.tar.bz2 \
+ && echo "1ab01b74e33425ca99c2e36c0844fd6888273193bd898240fe8f93accbcbf347  alsa-lib-1.2.8.tar.bz2" | sha256sum -c \
+ && for h in powerpc-linux-gnu powerpc64-linux-gnu; do \
+      rm -rf alsa-lib-1.2.8 && tar xf alsa-lib-1.2.8.tar.bz2 && (cd alsa-lib-1.2.8 \
+      && ./configure --quiet --host=$h --prefix=/usr/$h --disable-python --disable-topology --disable-ucm \
+      && make -s -j4 && make -s install) || exit 1; \
+    done && rm -rf /tmp/alsa-lib*
+
+# Debian's armhf is ARMv7. The original Pi and Pi Zero need Raspbian's ARMv6 libraries.
+RUN set -e; r=/opt/rpi; mkdir -p $r/state/lists/partial $r/cache/archives/partial $r/debs /opt/armv6; touch $r/status; \
+    curl -fsSL http://archive.raspbian.org/raspbian.public.key -o $r/key.asc; \
+    gpg --show-keys --with-colons $r/key.asc | grep -q '^fpr:.*:A0DA38D0D76E8B5D638872819165938D90FDDD2E:'; \
+    gpg --dearmor < $r/key.asc > $r/key.gpg; \
+    echo "deb [arch=armhf signed-by=$r/key.gpg] http://archive.raspbian.org/raspbian bookworm main" > $r/sources.list; \
+    printf 'Dir::State "%s/state";\nDir::State::status "%s/status";\nDir::Cache "%s/cache";\nDir::Etc::sourcelist "%s/sources.list";\nDir::Etc::sourceparts "-";\nAPT::Architecture "armhf";\nAPT::Architectures { "armhf"; };\nAPT::Sandbox::User "root";\n' $r $r $r $r > $r/apt.conf; \
+    export APT_CONFIG=$r/apt.conf; apt-get update; cd $r/debs; \
+    apt-get download libc6 libc6-dev linux-libc-dev libgcc-s1 libgcc-12-dev libasound2 libasound2-dev; \
+    for d in *.deb; do dpkg-deb -x $d /opt/armv6; done; rm -rf $r
+RUN printf '%s\n' '#!/bin/sh' 's=/opt/armv6; t=arm-linux-gnueabihf' \
+    'exec arm-linux-gnueabihf-gcc --sysroot=$s -B$s/usr/lib/$t -B$s/usr/lib/gcc/$t/12 -L$s/usr/lib/gcc/$t/12 -L$s/lib/$t -L$s/usr/lib/$t "$@" -march=armv6 -mfpu=vfp -mfloat-abi=hard -marm' \
+    > /usr/local/bin/armv6-gcc && chmod +x /usr/local/bin/armv6-gcc
+
+RUN rustup target add x86_64-unknown-linux-gnu i686-unknown-linux-gnu aarch64-unknown-linux-gnu \
+    armv7-unknown-linux-gnueabihf arm-unknown-linux-gnueabihf powerpc-unknown-linux-gnu \
+    powerpc64-unknown-linux-gnu powerpc64le-unknown-linux-gnu
+
+ENV PKG_CONFIG_ALLOW_CROSS=1 \
+    PKG_CONFIG_PATH_x86_64_unknown_linux_gnu=/usr/lib/x86_64-linux-gnu/pkgconfig \
+    PKG_CONFIG_PATH_i686_unknown_linux_gnu=/usr/lib/i386-linux-gnu/pkgconfig \
+    PKG_CONFIG_PATH_aarch64_unknown_linux_gnu=/usr/lib/aarch64-linux-gnu/pkgconfig \
+    PKG_CONFIG_PATH_armv7_unknown_linux_gnueabihf=/usr/lib/arm-linux-gnueabihf/pkgconfig \
+    PKG_CONFIG_LIBDIR_arm_unknown_linux_gnueabihf=/opt/armv6/usr/lib/arm-linux-gnueabihf/pkgconfig \
+    PKG_CONFIG_SYSROOT_DIR_arm_unknown_linux_gnueabihf=/opt/armv6 \
+    PKG_CONFIG_LIBDIR_powerpc_unknown_linux_gnu=/usr/powerpc-linux-gnu/lib/pkgconfig \
+    PKG_CONFIG_LIBDIR_powerpc64_unknown_linux_gnu=/usr/powerpc64-linux-gnu/lib/pkgconfig \
+    PKG_CONFIG_PATH_powerpc64le_unknown_linux_gnu=/usr/lib/powerpc64le-linux-gnu/pkgconfig \
+    CC_arm_unknown_linux_gnueabihf=armv6-gcc \
+    CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER=i686-linux-gnu-gcc \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc \
+    CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_LINKER=armv6-gcc \
+    CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_LINKER=powerpc-linux-gnu-gcc \
+    CARGO_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_LINKER=powerpc64-linux-gnu-gcc \
+    CARGO_TARGET_POWERPC64LE_UNKNOWN_LINUX_GNU_LINKER=powerpc64le-linux-gnu-gcc
+
+# Emulate old processors where possible, such as the Pi Zero's. 64-bit PowerPC uses POWER9 because
+# this qemu rejects an instruction in glibc's maths library that older chips are meant to tolerate.
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L /" \
+    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUNNER="qemu-arm -cpu cortex-a7 -L /" \
+    CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_RUNNER="qemu-arm -cpu arm1176 -L /opt/armv6" \
+    CARGO_TARGET_POWERPC_UNKNOWN_LINUX_GNU_RUNNER="qemu-ppc -cpu 750 -L /usr/powerpc-linux-gnu" \
+    CARGO_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_RUNNER="qemu-ppc64 -cpu power9 -L /usr/powerpc64-linux-gnu" \
+    CARGO_TARGET_POWERPC64LE_UNKNOWN_LINUX_GNU_RUNNER="qemu-ppc64le -cpu power9 -L /" \
+    CARGO_TARGET_DIR=/src/target/dist-build
+WORKDIR /src

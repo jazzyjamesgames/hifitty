@@ -3,20 +3,21 @@ use crate::{
     app::{App, Play, View, mmss},
     plex::Track,
     queue::Repeat,
-    theme::Theme,
+    theme::{Kind, Theme},
 };
 use ratatui::{
     Frame,
     crossterm::event::KeyCode,
-    layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    layout::{Constraint, Layout, Margin, Rect},
+    style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, Clear, List, ListItem, ListState, Paragraph},
 };
+use ratatui_image::{FilterType, Resize, StatefulImage};
 use unicode_width::UnicodeWidthStr;
 
 const HELP: &str = "\
- 1 2 3 4 / Tab Playlists, Search, Queue, Albums
+ 1 to 5 / Tab  Switch screens
  /             Search songs / filter albums
  Enter         Open / play song
  P             Play whole playlist or album
@@ -44,13 +45,13 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     ])
     .areas(area);
 
-    let mut tabs = vec![Span::styled(" plextui ", Style::new().fg(t.accent).add_modifier(Modifier::BOLD))];
+    let mut tabs = vec![Span::styled(" plextui ", t.strong())];
     for (n, (v, name)) in View::ALL.into_iter().enumerate() {
         let s = if app.view == v { t.selected() } else { Style::new() };
         tabs.extend([Span::raw(" "), Span::styled(format!(" {} {name} ", n + 1), s)]);
     }
     f.render_widget(Line::from(tabs), head);
-    let used = 56;
+    let used = 68;
     if head.width > used {
         let name = t.text(&app.plex.server_name).into_owned();
         let right = Rect { x: head.x + used, width: head.width - used, ..head };
@@ -62,6 +63,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         View::Playlists | View::Albums => shelf(f, app, body),
         View::Search => search(f, app, body),
         View::Queue => queue(f, app, body),
+        View::Now => playing(f, app, body),
     }
     now_playing(f, app, now);
 
@@ -79,6 +81,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
         (_, View::Search) if app.typing => hints(&t, "type to search  Enter/Down go to results"),
         (_, View::Search) => hints(&t, "Enter play  A play its album  e play next  a queue  / edit  ? help"),
+        (_, View::Now) => hints(&t, "Space pause  Left/Right skip  A play this album  3 queue  ? help"),
         (_, View::Queue) => hints(&t, "Enter jump to song  d remove  J/K move  s shuffle  ? help"),
     };
     f.render_widget(hint, foot);
@@ -88,6 +91,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let r = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
         f.render_widget(Clear, r);
         f.render_widget(Paragraph::new(HELP).block(block(&t, "Keys")), r);
+    }
+
+    if t.own_palette {
+        // Going back to the default colour does not undo brightness on the kernel console, so
+        // text next to a bright part of the cover would come out wrong. Name the colour instead.
+        for cell in f.buffer_mut().content.iter_mut().filter(|c| c.fg == Color::Reset) {
+            cell.fg = Color::Gray;
+        }
     }
 }
 
@@ -231,7 +242,7 @@ fn queue(f: &mut Frame, app: &mut App, area: Rect) {
         };
         let style = match (current, e.failed, q.current.is_some_and(|c| i < c)) {
             (_, true, _) => Style::new().fg(t.error),
-            (true, ..) => Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+            (true, ..) => t.strong(),
             (.., true) => Style::new().fg(t.muted),
             _ => Style::new(),
         };
@@ -267,11 +278,102 @@ fn buttons(f: &mut Frame, app: &mut App, area: Rect) {
         if r.right() > area.right() {
             break;
         }
-        let style = if on { Style::new().fg(t.accent).add_modifier(Modifier::BOLD) } else { Style::new() };
+        let style = if on { t.strong() } else { Style::new() };
         f.render_widget(Line::styled(format!("[ {label} ]"), style), r);
         app.buttons.push((r, key));
         x = r.right() + 1;
     }
+}
+
+/// The cover on the left, or on top in tall windows, with the song and what follows it.
+fn playing(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let Some(e) = app.queue.current() else {
+        return message(f, &t, area, "Playing", "Nothing playing. Start a playlist, an album or a song.");
+    };
+    let tr = e.track.clone();
+    let area = area.inner(Margin::new(2, 1));
+    // Character cells are about twice as tall as they are wide.
+    let cell = app.picker.as_ref().map(|p| p.font_size()).filter(|c| c.width > 0 && c.height > 0);
+    let shape = cell.map_or(2.0, |c| c.height as f32 / c.width as f32);
+    let wide = area.width as f32 > area.height as f32 * shape * 1.1;
+    let (cover, info) = if wide {
+        let w = ((area.height as f32 * shape) as u16).min(area.width.saturating_sub(34)).min(area.width * 6 / 10);
+        let h = ((w as f32 / shape).round() as u16).min(area.height);
+        let [l, r] = Layout::horizontal([Constraint::Length(w), Constraint::Min(0)]).spacing(3).areas(area);
+        (Rect { y: l.y + (l.height - h) / 2, height: h, ..l }, r)
+    } else {
+        let h = ((area.width as f32 / shape) as u16).min(area.height.saturating_sub(8));
+        let w = ((h as f32 * shape).round() as u16).min(area.width);
+        let [a, b] = Layout::vertical([Constraint::Length(h), Constraint::Min(0)]).spacing(1).areas(area);
+        (Rect { x: a.x + (a.width - w) / 2, width: w, ..a }, b)
+    };
+    draw_cover(f, app, cover);
+
+    let muted = Style::new().fg(t.muted);
+    let w = info.width as usize;
+    let mut lines: Vec<Line> = wrap(&t.text(&tr.title), w, 3).into_iter().map(|l| Line::styled(l, t.strong())).collect();
+    lines.push(Line::raw(t.fit(&tr.artist, w)));
+    let year = tr.year.map_or(String::new(), |y| format!(" ({y})"));
+    lines.push(Line::styled(t.fit(&format!("{}{year}", tr.album), w), muted));
+    if !tr.codec.is_empty() {
+        let rate = if tr.kbps > 0 { format!("  {} kbps", tr.kbps) } else { String::new() };
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(t.fit(&format!("{}{rate}", tr.codec.to_uppercase()), w), muted));
+    }
+    let q = &app.queue;
+    let from = q.current.unwrap_or(0) + 1;
+    let room = (info.height as usize).saturating_sub(lines.len() + 3);
+    if from < q.entries.len() && room > 0 {
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Up next", t.strong()));
+        for e in q.entries[from..].iter().filter(|e| !e.failed).take(room) {
+            lines.push(Line::raw(t.fit(&format!("{} - {}", e.track.title, e.track.artist), w)));
+        }
+    }
+    let h = (lines.len() as u16).min(info.height);
+    let y = if wide { info.y + (info.height - h) / 2 } else { info.y };
+    f.render_widget(Paragraph::new(lines), Rect { y, height: h, ..info });
+}
+
+fn draw_cover(f: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    if area.width < 8 || area.height < 4 {
+        return;
+    }
+    let Some(art) = &mut app.art else {
+        return f.render_widget(block(&t, "No cover"), area);
+    };
+    match (t.kind, &app.picker) {
+        (Kind::Rich, Some(p)) => {
+            let proto = art.proto.get_or_insert_with(|| p.new_resize_protocol(art.img.clone()));
+            let image = StatefulImage::new().resize(Resize::Scale(Some(FilterType::Triangle)));
+            f.render_stateful_widget(image, area, proto);
+        }
+        (Kind::Ascii, _) => art.draw_ascii(area, f.buffer_mut()),
+        _ => art.draw_console(area, f.buffer_mut(), t.own_palette),
+    }
+}
+
+/// Break text between words into at most `max` lines.
+fn wrap(s: &str, width: usize, max: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for word in s.split_whitespace() {
+        let lines = out.len();
+        let last = out.last_mut().unwrap();
+        if last.is_empty() || last.width() + 1 + word.width() <= width {
+            if !last.is_empty() {
+                last.push(' ');
+            }
+            last.push_str(word);
+        } else if lines < max {
+            out.push(word.into());
+        } else {
+            last.push_str("...");
+            break;
+        }
+    }
+    out
 }
 
 fn now_playing(f: &mut Frame, app: &mut App, area: Rect) {
@@ -293,7 +395,7 @@ fn now_playing(f: &mut Frame, app: &mut App, area: Rect) {
     let tr = &e.track;
     f.render_widget(
         Line::from(vec![
-            Span::styled(format!(" {icon} {}", t.text(&tr.title)), Style::new().fg(t.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {icon} {}", t.text(&tr.title)), t.strong()),
             Span::raw(format!("  {}", t.text(&tr.artist))),
             Span::styled(format!("  {}", t.text(&tr.album)), Style::new().fg(t.muted)),
         ]),

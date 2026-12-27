@@ -1,5 +1,6 @@
 //! Application state: turns keys and engine events into queue and playback changes.
 use crate::{
+    art::{Art, Palette},
     audio::{Audio, Event, Request},
     plex::{Collection, Config, Plex, Track},
     queue::{Entry, Queue, Repeat},
@@ -27,18 +28,20 @@ pub enum View {
     Search,
     Queue,
     Albums,
+    Now,
 }
 
 impl View {
-    pub const ALL: [(View, &str); 4] = [
+    pub const ALL: [(View, &str); 5] = [
         (View::Playlists, "Playlists"),
         (View::Search, "Search"),
         (View::Queue, "Queue"),
         (View::Albums, "Albums"),
+        (View::Now, "Playing"),
     ];
     fn step(self, by: usize) -> View {
         let at = View::ALL.iter().position(|v| v.0 == self).unwrap_or(0);
-        View::ALL[(at + by) % 4].0
+        View::ALL[(at + by) % 5].0
     }
 }
 
@@ -64,6 +67,7 @@ pub enum Msg {
     /// Songs of a playlist or album, and whether to shuffle-play or queue them right away.
     Tracks(Collection, Then, Result<Vec<Track>>),
     Found(u64, Result<Vec<Track>>),
+    Cover(String, Result<(image::DynamicImage, Palette)>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -97,6 +101,10 @@ pub struct App {
     search_due: Option<Instant>,
     pub queue_at: ListState,
     pub help: bool,
+    pub art: Option<Art>,
+    /// The cover being shown or fetched.
+    art_for: Option<String>,
+    pub picker: Option<ratatui_image::picker::Picker>,
     pub volume: u8,
     pub status: Option<(String, bool, Instant)>,
     pub loading: bool,
@@ -107,6 +115,8 @@ pub struct App {
     pub page: usize,
     failures: u32,
     seek_to: Option<(u64, Instant)>,
+    /// A new song was asked for but is not audible yet.
+    starting: bool,
     tx: Sender<Msg>,
     reports: Sender<(String, &'static str, u64, u64)>,
     reported: Option<(String, Play, Instant)>,
@@ -156,6 +166,9 @@ impl App {
             search_due: None,
             queue_at: ListState::default(),
             help: false,
+            art: None,
+            art_for: None,
+            picker: None,
             volume,
             status: None,
             loading: false,
@@ -164,12 +177,47 @@ impl App {
             page: 10,
             failures: 0,
             seek_to: None,
+            starting: false,
             tx,
             reports,
             reported: None,
         };
         app.load_shelves();
         app
+    }
+
+    fn use_colours(&mut self) {
+        let p = self.art.as_ref().map(|a| a.palette.clone()).unwrap_or_default();
+        self.theme.set_accent(p.accent());
+        if self.theme.own_palette {
+            print!("{}", p.console_sequence());
+        }
+    }
+
+    fn update_cover(&mut self) {
+        let Some(e) = self.queue.current() else { return };
+        if e.track.thumb == self.art_for {
+            return;
+        }
+        self.art_for = e.track.thumb.clone();
+        let Some(thumb) = self.art_for.clone() else {
+            self.art = None;
+            return self.use_colours();
+        };
+        let (p, tx) = (self.plex.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let r = p.cover(&thumb).map(|img| {
+                let colours = Palette::from_cover(&img);
+                (img, colours)
+            });
+            tx.send(Msg::Cover(thumb, r))
+        });
+    }
+
+    /// Changes whenever the screen must be repainted in full: images leave traces behind that
+    /// ordinary updates do not know about, and a new palette only affects fresh text.
+    pub fn scene(&self) -> (bool, bool, Option<String>) {
+        (self.view == View::Now, self.help, self.art.as_ref().map(|a| a.thumb.clone()))
     }
 
     fn load_shelves(&self) {
@@ -273,6 +321,12 @@ impl App {
                 }
             }
             Msg::Found(..) => {}
+            Msg::Cover(thumb, r) if Some(&thumb) == self.art_for.as_ref() => {
+                // A missing cover is normal and not worth a complaint.
+                self.art = r.ok().map(|(img, p)| Art::new(thumb, img, p));
+                self.use_colours();
+            }
+            Msg::Cover(..) => {}
         }
     }
 
@@ -283,6 +337,7 @@ impl App {
                 if let Some(i) = self.queue.index_of(id) {
                     let moved = self.queue.current != Some(i);
                     self.queue.current = Some(i);
+                    self.starting = false;
                     if moved && self.view != View::Queue {
                         self.queue_at.select(Some(i));
                     }
@@ -353,6 +408,7 @@ impl App {
         self.queue_at.select(Some(i));
         self.state = Play::Playing;
         self.seek_to = None;
+        self.starting = true;
         self.audio.pause(false);
         self.audio.play(self.request(i));
         self.sync();
@@ -419,7 +475,11 @@ impl App {
     }
 
     pub fn position(&self) -> u64 {
-        self.seek_to.map_or_else(|| self.audio.position_ms(), |s| s.0)
+        match self.seek_to {
+            Some((ms, _)) => ms,
+            None if self.starting => 0,
+            None => self.audio.position_ms(),
+        }
     }
 
     fn seek(&mut self, delta: i64) {
@@ -452,6 +512,7 @@ impl App {
     /// Runs many times a second.
     pub fn tick(&mut self) {
         let now = Instant::now();
+        self.update_cover();
         if self.search_due.is_some_and(|d| now >= d) {
             self.search();
         }
@@ -488,6 +549,8 @@ impl App {
         match self.view {
             View::Search => (&mut self.found_at, self.found.len()),
             View::Queue => (&mut self.queue_at, self.queue.entries.len()),
+            // Nothing to select here.
+            View::Now => (&mut self.queue_at, 0),
             View::Playlists | View::Albums => {
                 let s = if self.view == View::Albums { &mut self.albums } else { &mut self.playlists };
                 match &s.open {
@@ -584,7 +647,7 @@ impl App {
                     return;
                 }
                 KeyCode::Tab => return self.go(self.view.step(1)),
-                KeyCode::BackTab => return self.go(self.view.step(3)),
+                KeyCode::BackTab => return self.go(self.view.step(4)),
                 _ => {}
             }
             return;
@@ -600,8 +663,14 @@ impl App {
             KeyCode::Char('2') => self.go(View::Search),
             KeyCode::Char('3') => self.go(View::Queue),
             KeyCode::Char('4') => self.go(View::Albums),
+            KeyCode::Char('5') => self.go(View::Now),
+            KeyCode::Char('A') if self.view == View::Now => {
+                if let Some(t) = self.queue.current().map(|e| e.track.clone()) {
+                    self.play_album_of(&t);
+                }
+            }
             KeyCode::Tab => self.go(self.view.step(1)),
-            KeyCode::BackTab => self.go(self.view.step(3)),
+            KeyCode::BackTab => self.go(self.view.step(4)),
             KeyCode::Char('/') => {
                 // Among albums it narrows the list; everywhere else it finds songs.
                 if self.view != View::Albums {

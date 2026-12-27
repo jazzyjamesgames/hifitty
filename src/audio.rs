@@ -7,13 +7,14 @@ use cpal::{
     FromSample, SampleFormat, SizedSample,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
+use portable_atomic::AtomicU64;
 use rubato::{Fft, FixedSync, Indexing, Resampler, audioadapter_buffers::direct::InterleavedSlice};
 use std::{
     collections::VecDeque,
     io::Write,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*},
+        atomic::{AtomicBool, AtomicU32, Ordering::*},
         mpsc::{self, Receiver, Sender},
     },
     thread,
@@ -653,5 +654,71 @@ impl Engine {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plex::Stream;
+    use std::{f64::consts::TAU, io::Read, net::TcpListener};
+
+    fn wav(samples: impl Iterator<Item = i16>) -> Vec<u8> {
+        let data: Vec<u8> = samples.flat_map(|s| [s, s]).flat_map(i16::to_le_bytes).collect();
+        let mut w = b"RIFF".to_vec();
+        w.extend((36 + data.len() as u32).to_le_bytes());
+        w.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        w.extend(44100u32.to_le_bytes());
+        w.extend((44100u32 * 4).to_le_bytes());
+        w.extend(b"\x04\0\x10\0data");
+        w.extend((data.len() as u32).to_le_bytes());
+        w.extend(data);
+        w
+    }
+
+    /// Two halves of one tone, downloaded, decoded and converted, must come out as one tone.
+    #[test]
+    fn songs_join_without_a_gap() {
+        const HALF: usize = 44100;
+        let tone = |n: usize| ((n as f64 * 440.0 * TAU / 44100.0).sin() * 16000.0) as i16;
+        let files = [wav((0..HALF).map(tone)), wav((HALF..2 * HALF).map(tone))];
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        thread::spawn(move || {
+            for c in server.incoming() {
+                let mut c = c.unwrap();
+                let mut head = vec![];
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut b = [0];
+                    c.read_exact(&mut b).unwrap();
+                    head.push(b[0]);
+                }
+                let body = &files[(head[5] - b'0') as usize];
+                let h = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = c.write_all(h.as_bytes()).and_then(|_| c.write_all(body));
+            }
+        });
+        let cache = Cache::new(1 << 20);
+        let (mut conv, mut out) = (Converter::new(48000), vec![]);
+        for i in 0..2 {
+            let url = format!("http://{addr}/{i}");
+            let stream = Stream { url, headers: vec![], ext: Some("wav".into()) };
+            let song = Wanted { key: i.to_string(), streams: vec![stream] };
+            let mut d = Decoder::open(cache.play(&song, 0), Default::default()).unwrap();
+            let mut block = vec![];
+            while d.next(&mut block).unwrap() {}
+            assert_eq!(block.len(), HALF * 2);
+            conv.push(d.rate, &block, &mut out).unwrap();
+        }
+        conv.finish(&mut out).unwrap();
+        assert_eq!(out.len(), 96000 * 2);
+        // In a pure tone every sample follows from its neighbours, so a jump or gap stands out.
+        let left: Vec<f64> = out.iter().step_by(2).map(|&s| s as f64).collect();
+        let k = 2.0 * (440.0 * TAU / 48000.0).cos();
+        let middle = &left[2000..94000];
+        let worst = middle.windows(3).map(|w| (w[0] + w[2] - k * w[1]).abs()).fold(0.0, f64::max);
+        let peak = middle.iter().fold(0.0f64, |m, s| m.max(s.abs()));
+        assert!(worst < 0.001, "discontinuity of {worst}");
+        assert!((peak - 16000.0 / 32768.0).abs() < 0.01, "level {peak}");
     }
 }

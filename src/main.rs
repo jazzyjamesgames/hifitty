@@ -1,4 +1,5 @@
 mod app;
+mod art;
 mod audio;
 mod plex;
 mod queue;
@@ -70,11 +71,27 @@ fn main() -> Result<()> {
     let mut app = App::new(Theme::new(kind), plex, cfg, audio, cache, tx);
 
     let mut term = ratatui::init();
+    if app.theme.own_palette {
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |p| {
+            print!("{}", art::CONSOLE_RESET);
+            hook(p);
+        }));
+    }
+    if kind == Kind::Rich {
+        // Asks the terminal what it can show, so it must come before we start reading keys.
+        app.picker = ratatui_image::picker::Picker::from_query_stdio().ok();
+    }
     let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     let result = (|| -> Result<()> {
         // The kernel console has no alternate screen, so start from a clean one.
         term.clear()?;
+        let mut scene = app.scene();
         while !app.quit {
+            if app.scene() != scene {
+                scene = app.scene();
+                term.clear()?;
+            }
             term.draw(|f| ui::draw(f, &mut app))?;
             if event::poll(Duration::from_millis(100))? {
                 while event::poll(Duration::ZERO)? {
@@ -94,6 +111,9 @@ fn main() -> Result<()> {
     })();
     let mut out = std::io::stdout();
     let _ = execute!(out, DisableMouseCapture, DisableBracketedPaste);
+    if app.theme.own_palette {
+        print!("{}", art::CONSOLE_RESET);
+    }
     if kind != Kind::Rich {
         let _ = execute!(out, terminal::Clear(terminal::ClearType::All), cursor::MoveTo(0, 0));
     }

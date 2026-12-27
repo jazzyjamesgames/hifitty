@@ -30,6 +30,9 @@ pub struct Theme {
     pub ready: &'static str,
     pub dot: &'static str,
     pub ellipsis: &'static str,
+    /// A Linux console whose 16 colours we may redefine.
+    pub own_palette: bool,
+    truecolor: bool,
 }
 
 const ASCII_BORDER: border::Set = border::Set {
@@ -94,6 +97,8 @@ impl Theme {
             ready: if rich { "●" } else { "*" },
             dot: if ascii { "-" } else { "·" },
             ellipsis: if rich { "…" } else { "~" },
+            own_palette: kind == Kind::Console && std::env::var("TERM").is_ok_and(|t| t.starts_with("linux")),
+            truecolor,
         }
     }
 
@@ -103,6 +108,19 @@ impl Theme {
             Kind::Console => border::PLAIN,
             Kind::Ascii => ASCII_BORDER,
         }
+    }
+
+    /// Take the accent from a cover. On a real console the palette does this by itself.
+    pub fn set_accent(&mut self, [r, g, b]: [u8; 3]) {
+        if self.truecolor && !self.own_palette && self.kind != Kind::Ascii {
+            self.accent = Color::Rgb(r, g, b);
+        }
+    }
+
+    pub fn strong(&self) -> Style {
+        // The console shows bold as a different colour, so it is left out there.
+        let s = Style::new().fg(self.accent);
+        if self.kind == Kind::Console { s } else { s.add_modifier(Modifier::BOLD) }
     }
 
     pub fn selected(&self) -> Style {

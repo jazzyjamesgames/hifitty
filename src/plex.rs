@@ -75,6 +75,10 @@ pub struct Track {
     pub part: Option<String>,
     pub container: String,
     pub codec: String,
+    pub kbps: u64,
+    pub year: Option<u64>,
+    /// Server path of the album cover.
+    pub thumb: Option<String>,
 }
 
 impl Track {
@@ -92,6 +96,11 @@ impl Track {
             part: media["Part"][0]["key"].as_str().map(String::from),
             container: media["container"].as_str().unwrap_or("").to_string(),
             codec: media["audioCodec"].as_str().unwrap_or("").to_string(),
+            kbps: media["bitrate"].as_u64().unwrap_or(0),
+            year: v["parentYear"].as_u64(),
+            thumb: ["parentThumb", "thumb", "grandparentThumb"]
+                .iter()
+                .find_map(|k| v[k].as_str().filter(|s| !s.is_empty()).map(String::from)),
         })
     }
 }
@@ -116,6 +125,12 @@ pub struct Stream {
 }
 
 pub fn agent() -> Agent {
+    // Only the first call has an effect.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[allow(deprecated)] // No post-quantum support, but it runs everywhere.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(8)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
@@ -430,6 +445,23 @@ impl Plex {
         out
     }
 
+    /// A cover, scaled by the server when it can, otherwise the original.
+    pub fn cover(&self, thumb: &str) -> Result<image::DynamicImage> {
+        let fetch = |path: &str, q: &[(&str, &str)]| -> Result<image::DynamicImage> {
+            let mut r = self.agent.get(format!("{}{path}", self.base));
+            for (k, v) in self.headers.iter().filter(|(k, _)| k != "Accept") {
+                r = r.header(k, v);
+            }
+            for (k, v) in q {
+                r = r.query(k, v);
+            }
+            let bytes = r.call()?.body_mut().with_config().limit(32 << 20).read_to_vec()?;
+            Ok(image::load_from_memory(&bytes)?)
+        };
+        let q = [("url", thumb), ("width", "720"), ("height", "720"), ("minSize", "1"), ("upscale", "0")];
+        fetch("/photo/:/transcode", &q).or_else(|_| fetch(thumb, &[]))
+    }
+
     pub fn report(&self, key: &str, state: &str, time_ms: u64, duration_ms: u64) -> Result<()> {
         let mut r = self
             .agent
@@ -450,4 +482,19 @@ impl Plex {
 
 fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> + use<'a> {
     v["MediaContainer"][key].as_array().into_iter().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs the internet. Being refused for lack of a login still proves the encryption works.
+    #[test]
+    #[ignore]
+    fn secure_connection_to_plex() {
+        match agent().get("https://plex.tv/api/v2/resources").call() {
+            Ok(_) | Err(ureq::Error::StatusCode(_)) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
 }

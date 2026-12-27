@@ -14,7 +14,18 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 symphonia = { version = "0.6.1", features = ["all"] }
 unicode-width = "0.2.3"
-ureq = { version = "3.6.1", features = ["json"] }
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
+# 32-bit PowerPC has no 64-bit atomics of its own.
+portable-atomic = "1"
+ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+
+# The stronger library above does not support every one of these.
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [profile.dev.package."*"]
 opt-level = 2
