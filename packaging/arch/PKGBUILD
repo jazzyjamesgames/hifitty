@@ -1,11 +1,11 @@
 # Works on Arch Linux, Arch Linux ARM, Arch Linux 32 and ArchPOWER.
 # Not published yet: the source is a local archive made by make-source.sh.
-pkgname=plextui
+pkgname=hifitty
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Terminal music player for Plex, with gapless playback and album art'
 arch=(x86_64 aarch64 armv7h armv6h i686 powerpc64le powerpc64 powerpc)
-url='https://example.invalid/plextui' # to be decided
+url='https://example.invalid/hifitty' # to be decided
 license=('LicenseRef-undecided')      # to be decided
 depends=(alsa-lib glibc libgcc)
 makedepends=(cargo)
@@ -36,5 +36,5 @@ check() {
 
 package() {
   cd "$pkgname-$pkgver"
-  install -Dm755 target/release/plextui -t "$pkgdir/usr/bin"
+  install -Dm755 target/release/hifitty -t "$pkgdir/usr/bin"
 }

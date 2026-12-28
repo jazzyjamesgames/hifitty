@@ -131,7 +131,7 @@ fn header(f: &mut Frame, app: &App, area: Rect) {
     let named = area.width as usize >= full + 9;
     let mut spans = vec![];
     if area.width >= 36 {
-        spans.push(Span::styled(" plextui ", t.strong()));
+        spans.push(Span::styled(" hifitty ", t.strong()));
     }
     for (n, (v, name)) in View::ALL.into_iter().enumerate() {
         let open = app.view == v;

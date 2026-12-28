@@ -26,8 +26,8 @@ for a in "$@"; do
     skip=""; [ "$a" = ppc ] && skip="--skip songs_join"
     if nice cargo test --locked --release -j6 --target "$t" -- --include-ignored $skip > "$log" 2>&1 &&
         nice cargo build --locked --release -j6 --target "$t" >> "$log" 2>&1; then
-        cp "target/dist-build/$t/release/plextui" "dist/plextui-$a"
-        glibc=$(grep -aoE 'GLIBC_2\.[0-9]+' "dist/plextui-$a" | sort -uV | tail -1)
+        cp "target/dist-build/$t/release/hifitty" "dist/hifitty-$a"
+        glibc=$(grep -aoE 'GLIBC_2\.[0-9]+' "dist/hifitty-$a" | sort -uV | tail -1)
         echo "$a: OK, $(grep -c '^test .* ok$' "$log") tests passed, needs ${glibc}"
     else
         echo "$a: FAILED"

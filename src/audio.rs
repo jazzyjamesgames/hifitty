@@ -175,7 +175,7 @@ fn open_output(shared: Arc<Shared>, events: Sender<Event>) -> Result<Output> {
         (p, Mixer { shared: shared.clone(), ring, gain: 0.0, smooth: 200.0 / rate as f32 })
     };
     // For testing without a sound card: consume in real time, optionally recording raw f32.
-    if let Some(path) = std::env::var_os("PLEXTUI_NULL_AUDIO") {
+    if let Some(path) = std::env::var_os("HIFITTY_NULL_AUDIO") {
         let (p, mut m) = mixer(48000);
         let mut file = (path != "1").then(|| std::fs::File::create(path)).transpose()?;
         thread::spawn(move || {
@@ -198,7 +198,7 @@ fn open_output(shared: Arc<Shared>, events: Sender<Event>) -> Result<Output> {
     let config = device.default_output_config().context("the sound output is not usable")?;
     let rate = config.sample_rate();
     // Slow computers whose sound card only takes 16 bits can skip a costly conversion in the system.
-    let format = if std::env::var_os("PLEXTUI_SOUND_16BIT").is_some() { SampleFormat::I16 } else { config.sample_format() };
+    let format = if std::env::var_os("HIFITTY_SOUND_16BIT").is_some() { SampleFormat::I16 } else { config.sample_format() };
     let open = |size: BufferSize| -> Result<Output> {
         let (p, m) = mixer(rate);
         let (events, mut c) = (events.clone(), cpal::StreamConfig::from(config.clone()));
@@ -213,7 +213,7 @@ fn open_output(shared: Arc<Shared>, events: Sender<Event>) -> Result<Output> {
         stream.play()?;
         Ok((Some(stream), p, rate))
     };
-    let ms = std::env::var("PLEXTUI_SOUND_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(170);
+    let ms = std::env::var("HIFITTY_SOUND_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(170);
     match block_size(rate, ms, config.buffer_size()) {
         Some(n) => open(BufferSize::Fixed(n)).or_else(|_| open(BufferSize::Default)),
         None => open(BufferSize::Default),

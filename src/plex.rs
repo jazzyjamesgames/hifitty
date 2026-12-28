@@ -34,7 +34,7 @@ impl Config {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .context("neither XDG_CONFIG_HOME nor HOME is set")?;
-        Ok(base.join("plextui/config.json"))
+        Ok(base.join("hifitty/config.json"))
     }
 
     pub fn load() -> Result<Self> {
@@ -46,7 +46,7 @@ impl Config {
             Err(e) => return Err(e).with_context(|| path.display().to_string()),
         };
         if cfg.client_id.is_empty() {
-            cfg.client_id = format!("plextui-{:032x}", rand::random::<u128>());
+            cfg.client_id = format!("hifitty-{:032x}", rand::random::<u128>());
         }
         Ok(cfg)
     }
@@ -145,11 +145,11 @@ fn headers(client_id: &str, token: Option<&str>) -> Headers {
     let mut h: Headers = [
         ("Accept", "application/json"),
         ("X-Plex-Client-Identifier", client_id),
-        ("X-Plex-Product", "plextui"),
+        ("X-Plex-Product", "hifitty"),
         ("X-Plex-Version", env!("CARGO_PKG_VERSION")),
         ("X-Plex-Platform", "Linux"),
         ("X-Plex-Device", "Terminal"),
-        ("X-Plex-Device-Name", "plextui"),
+        ("X-Plex-Device-Name", "hifitty"),
         ("X-Plex-Provides", "player"),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -202,7 +202,7 @@ pub fn sign_in(cfg: &mut Config) -> Result<()> {
             Err(_) => failures += 1,
         }
     }
-    bail!("the code expired; run plextui again for a new one")
+    bail!("the code expired; run hifitty again for a new one")
 }
 
 #[derive(Clone)]

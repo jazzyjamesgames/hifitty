@@ -3,4 +3,4 @@
 set -eu
 cd "$(dirname "$0")"
 v=$(sed -n 's/^pkgver=//p' PKGBUILD)
-git -C ../.. archive --format=tar.gz --prefix="plextui-$v/" -o "$PWD/plextui-$v.tar.gz" HEAD
+git -C ../.. archive --format=tar.gz --prefix="hifitty-$v/" -o "$PWD/hifitty-$v.tar.gz" HEAD

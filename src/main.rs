@@ -19,14 +19,14 @@ use std::{io::Write, sync::mpsc, time::Duration};
 use theme::{Kind, Theme};
 
 const USAGE: &str = "\
-plextui - play music from a Plex Media Server in a terminal
+hifitty - play music from a Plex Media Server in a terminal
 
   --ui rich|console|ascii   override how the terminal is drawn
   --server                  choose a different server
   --sign-out                forget the Plex account on this machine
   --version, --help
 
-Set PLEXTUI_SERVER (http://host:32400) and PLEXTUI_TOKEN to skip sign-in.";
+Set HIFITTY_SERVER (http://host:32400) and HIFITTY_TOKEN to skip sign-in.";
 
 fn main() -> Result<()> {
     let mut kind = Theme::detect();
@@ -51,7 +51,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             "--version" => {
-                println!("plextui {}", env!("CARGO_PKG_VERSION"));
+                println!("hifitty {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--help" | "-h" => {
@@ -123,8 +123,8 @@ fn main() -> Result<()> {
 }
 
 fn connect(cfg: &mut Config, choose: bool) -> Result<Plex> {
-    if let Ok(url) = std::env::var("PLEXTUI_SERVER") {
-        let token = std::env::var("PLEXTUI_TOKEN").unwrap_or_default();
+    if let Ok(url) = std::env::var("HIFITTY_SERVER") {
+        let token = std::env::var("HIFITTY_TOKEN").unwrap_or_default();
         return Plex::direct(cfg, &url, &token, "Plex").with_context(|| format!("could not use {url}"));
     }
     if cfg.token.is_none() {
@@ -132,7 +132,7 @@ fn connect(cfg: &mut Config, choose: bool) -> Result<Plex> {
     }
     println!("  Connecting...");
     let servers = plex::servers(cfg)
-        .context("could not list your servers (if you were signed out, run: plextui --sign-out)")?;
+        .context("could not list your servers (if you were signed out, run: hifitty --sign-out)")?;
     let saved = servers.iter().position(|s| Some(&s.id) == cfg.server_id.as_ref());
     let pick = match (servers.len(), saved) {
         (0, _) => bail!("this account has no Plex Media Server"),
