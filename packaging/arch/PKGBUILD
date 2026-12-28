@@ -1,0 +1,40 @@
+# Works on Arch Linux, Arch Linux ARM, Arch Linux 32 and ArchPOWER.
+# Not published yet: the source is a local archive made by make-source.sh.
+pkgname=plextui
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Terminal music player for Plex, with gapless playback and album art'
+arch=(x86_64 aarch64 armv7h armv6h i686 powerpc64le powerpc64 powerpc)
+url='https://example.invalid/plextui' # to be decided
+license=('LicenseRef-undecided')      # to be decided
+depends=(alsa-lib glibc libgcc)
+makedepends=(cargo)
+optdepends=('pipewire-alsa: play through PipeWire'
+            'pulseaudio-alsa: play through PulseAudio')
+# C code in the encryption library cannot be linked by Rust when built with makepkg's LTO.
+options=(!lto !debug)
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/plextui -t "$pkgdir/usr/bin"
+}
