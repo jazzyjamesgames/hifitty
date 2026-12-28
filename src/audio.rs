@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail};
 use cpal::{
-    FromSample, SampleFormat, SizedSample,
+    BufferSize, FromSample, SampleFormat, SizedSample, SupportedBufferSize,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use portable_atomic::AtomicU64;
@@ -197,16 +197,39 @@ fn open_output(shared: Arc<Shared>, events: Sender<Event>) -> Result<Output> {
     let device = cpal::default_host().default_output_device().context("no sound output found")?;
     let config = device.default_output_config().context("the sound output is not usable")?;
     let rate = config.sample_rate();
-    let (p, m) = mixer(rate);
-    let stream = match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, config.into(), m, events),
-        SampleFormat::I16 => build::<i16>(&device, config.into(), m, events),
-        SampleFormat::I32 => build::<i32>(&device, config.into(), m, events),
-        SampleFormat::U8 => build::<u8>(&device, config.into(), m, events),
-        f => bail!("unsupported sound output format {f}"),
-    }?;
-    stream.play()?;
-    Ok((Some(stream), p, rate))
+    // Slow computers whose sound card only takes 16 bits can skip a costly conversion in the system.
+    let format = if std::env::var_os("PLEXTUI_SOUND_16BIT").is_some() { SampleFormat::I16 } else { config.sample_format() };
+    let open = |size: BufferSize| -> Result<Output> {
+        let (p, m) = mixer(rate);
+        let (events, mut c) = (events.clone(), cpal::StreamConfig::from(config.clone()));
+        c.buffer_size = size;
+        let stream = match format {
+            SampleFormat::F32 => build::<f32>(&device, c, m, events),
+            SampleFormat::I16 => build::<i16>(&device, c, m, events),
+            SampleFormat::I32 => build::<i32>(&device, c, m, events),
+            SampleFormat::U8 => build::<u8>(&device, c, m, events),
+            f => bail!("unsupported sound output format {f}"),
+        }?;
+        stream.play()?;
+        Ok((Some(stream), p, rate))
+    };
+    let ms = std::env::var("PLEXTUI_SOUND_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(170);
+    match block_size(rate, ms, config.buffer_size()) {
+        Some(n) => open(BufferSize::Fixed(n)).or_else(|_| open(BufferSize::Default)),
+        None => open(BufferSize::Default),
+    }
+}
+
+/// Frames per block, for about `ms` of sound in the two blocks that are queued. Left to themselves,
+/// plain sound cards pick their smallest block, a few milliseconds, and a slow computer then crackles.
+fn block_size(rate: u32, ms: u32, supported: &SupportedBufferSize) -> Option<u32> {
+    let want = (rate as u64 * ms.clamp(10, 2000) as u64 / 2000) as u32;
+    match *supported {
+        SupportedBufferSize::Range { min, max } if min <= max => {
+            Some(want.next_power_of_two().clamp(min, max))
+        }
+        _ => None,
+    }
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
@@ -674,6 +697,17 @@ mod tests {
         w.extend((data.len() as u32).to_le_bytes());
         w.extend(data);
         w
+    }
+
+    #[test]
+    fn sound_card_blocks_leave_time_for_slow_computers() {
+        let range = |min, max| SupportedBufferSize::Range { min, max };
+        assert_eq!(block_size(48000, 170, &range(256, 16384)), Some(4096));
+        assert_eq!(block_size(44100, 170, &range(256, 16384)), Some(4096));
+        assert_eq!(block_size(48000, 340, &range(256, 16384)), Some(8192));
+        assert_eq!(block_size(96000, 170, &range(256, 16384)), Some(8192));
+        assert_eq!(block_size(48000, 170, &range(64, 1024)), Some(1024));
+        assert_eq!(block_size(48000, 170, &SupportedBufferSize::Unknown), None);
     }
 
     /// Two halves of one tone, downloaded, decoded and converted, must come out as one tone.
