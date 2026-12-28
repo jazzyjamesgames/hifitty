@@ -78,6 +78,40 @@ pub enum Then {
     Append,
 }
 
+/// A search result.
+pub enum Found {
+    Album(Collection),
+    Song(Track),
+}
+
+/// Whether every word appears somewhere in the text.
+fn has_words(text: &str, words: &[String]) -> bool {
+    let text = text.to_lowercase();
+    words.iter().all(|w| text.contains(w))
+}
+
+fn words(s: &str) -> Vec<String> {
+    s.to_lowercase().split_whitespace().map(String::from).collect()
+}
+
+/// Albums with a matching title come first, then songs, then other albums by a matching artist.
+fn combine(query: &str, albums: &[Collection], songs: Vec<Track>) -> Vec<Found> {
+    let words = words(query);
+    if words.is_empty() {
+        return vec![];
+    }
+    let (mut by_title, rest): (Vec<_>, Vec<_>) = albums.iter().partition(|a| has_words(&a.title, &words));
+    // The closest titles first: the same, then beginning alike, then containing the phrase.
+    let phrase = words.join(" ");
+    by_title.sort_by_key(|a| {
+        let title = a.title.to_lowercase();
+        (title != phrase, !title.starts_with(&phrase), !title.contains(&phrase))
+    });
+    let by_artist = rest.into_iter().filter(|a| has_words(&format!("{} {}", a.artist, a.title), &words));
+    let album = |a: &Collection| Found::Album(a.clone());
+    by_title.into_iter().map(album).chain(songs.into_iter().map(Found::Song)).chain(by_artist.map(album)).collect()
+}
+
 pub struct App {
     pub theme: Theme,
     pub plex: Arc<Plex>,
@@ -94,7 +128,9 @@ pub struct App {
     pub filter: String,
     pub input: String,
     pub typing: bool,
-    pub found: Vec<Track>,
+    pub found: Vec<Found>,
+    /// The open album was reached from the search results, so that is where Esc leads.
+    from_search: bool,
     pub found_at: ListState,
     pub searching: bool,
     search_no: u64,
@@ -109,6 +145,8 @@ pub struct App {
     pub status: Option<(String, bool, Instant)>,
     pub loading: bool,
     pub quit: bool,
+    /// Where the cover was last drawn.
+    pub cover_at: Rect,
     /// Clickable areas on screen, each standing for a key.
     pub buttons: Vec<(Rect, KeyCode)>,
     /// List height, for paging.
@@ -160,6 +198,7 @@ impl App {
             input: String::new(),
             typing: false,
             found: vec![],
+            from_search: false,
             found_at: ListState::default(),
             searching: false,
             search_no: 0,
@@ -173,6 +212,7 @@ impl App {
             status: None,
             loading: false,
             quit: false,
+            cover_at: Rect::default(),
             buttons: vec![],
             page: 10,
             failures: 0,
@@ -216,8 +256,8 @@ impl App {
 
     /// Changes whenever the screen must be repainted in full: images leave traces behind that
     /// ordinary updates do not know about, and a new palette only affects fresh text.
-    pub fn scene(&self) -> (bool, bool, Option<String>) {
-        (self.view == View::Now, self.help, self.art.as_ref().map(|a| a.thumb.clone()))
+    pub fn scene(&self) -> (Rect, bool, Option<String>) {
+        (self.cover_at, self.help, self.art.as_ref().map(|a| a.thumb.clone()))
     }
 
     fn load_shelves(&self) {
@@ -228,11 +268,8 @@ impl App {
     }
 
     fn apply_filter(&mut self) {
-        let words: Vec<String> = self.filter.to_lowercase().split_whitespace().map(String::from).collect();
-        let hit = |c: &&Collection| {
-            let text = format!("{} {}", c.title, c.artist).to_lowercase();
-            words.iter().all(|w| text.contains(w))
-        };
+        let words = words(&self.filter);
+        let hit = |c: &&Collection| has_words(&format!("{} {}", c.title, c.artist), &words);
         let items: Vec<_> = self.all_albums.iter().filter(hit).cloned().collect();
         self.albums.at = ListState::default().with_selected((!items.is_empty()).then_some(0));
         self.albums.items = Some(items);
@@ -284,6 +321,9 @@ impl App {
             Msg::Albums(Ok(a)) => {
                 self.all_albums = a;
                 self.apply_filter();
+                if !self.input.trim().is_empty() {
+                    self.search();
+                }
             }
             Msg::Albums(Err(e)) => {
                 self.albums.items.get_or_insert_default();
@@ -300,6 +340,9 @@ impl App {
                     Ok(t) if t.is_empty() => self.say(format!("\"{}\" has no songs", p.title)),
                     Ok(t) => match then {
                         Then::Open => {
+                            if p.is_album && self.from_search {
+                                self.view = View::Albums;
+                            }
                             let s = if p.is_album { &mut self.albums } else { &mut self.playlists };
                             s.open = Some((p, t));
                             s.open_at = ListState::default().with_selected(Some(0));
@@ -314,8 +357,8 @@ impl App {
                 self.searching = false;
                 match r {
                     Ok(t) => {
-                        self.found_at = ListState::default().with_selected((!t.is_empty()).then_some(0));
-                        self.found = t;
+                        self.found = combine(&self.input, &self.all_albums, t);
+                        self.found_at = ListState::default().with_selected((!self.found.is_empty()).then_some(0));
                     }
                     Err(e) => self.complain(format!("Search failed: {e}")),
                 }
@@ -576,6 +619,7 @@ impl App {
 
     fn go(&mut self, v: View) {
         self.view = v;
+        self.from_search = false;
         self.typing = v == View::Search && self.found.is_empty();
         if v == View::Queue && self.queue_at.selected().is_none() {
             self.queue_at.select(self.queue.current);
@@ -715,6 +759,11 @@ impl App {
             }
             KeyCode::Esc | KeyCode::Backspace if self.shelf().is_some() => {
                 let was_open = self.shelf().is_some_and(|s| s.open.take().is_some());
+                if was_open && self.view == View::Albums && self.from_search {
+                    self.from_search = false;
+                    self.view = View::Search;
+                    return;
+                }
                 if !was_open && self.view == View::Albums && !self.filter.is_empty() {
                     self.edit(String::clear);
                 }
@@ -788,7 +837,23 @@ impl App {
                 _ => {}
             }
         }
-        let track = shelved.as_ref().unwrap_or(&self.found)[i].clone();
+        let track = match (&shelved, self.found.get(i)) {
+            (Some(songs), _) => songs[i].clone(),
+            (None, Some(Found::Song(t))) => t.clone(),
+            (None, Some(Found::Album(c))) => {
+                let c = c.clone();
+                let then = match code {
+                    KeyCode::Enter => Then::Open,
+                    KeyCode::Char('P' | 'A') => Then::Play,
+                    KeyCode::Char('S') => Then::Shuffle,
+                    KeyCode::Char('a') => Then::Append,
+                    _ => return,
+                };
+                self.from_search = then == Then::Open;
+                return self.load_tracks(c, then);
+            }
+            (None, None) => return,
+        };
         match code {
             KeyCode::Char('A') => self.play_album_of(&track),
             KeyCode::Enter => {
@@ -804,5 +869,36 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_finds_albums_by_title_and_by_artist() {
+        let album = |title: &str, artist: &str| Collection {
+            title: title.into(),
+            artist: artist.into(),
+            is_album: true,
+            ..Default::default()
+        };
+        let albums = [album("Post", "Björk"), album("Bjork Covers", "Various"), album("OK Computer", "Radiohead")];
+        let song = Track { title: "Airbag".into(), ..Default::default() };
+        let names = |q: &str| -> Vec<String> {
+            let found = combine(q, &albums, vec![song.clone()]);
+            found.iter().map(|f| match f { Found::Album(a) => a.title.clone(), Found::Song(s) => s.title.clone() }).collect()
+        };
+        assert_eq!(names("computer ok"), ["OK Computer", "Airbag"]);
+        assert_eq!(names("radiohead"), ["Airbag", "OK Computer"]);
+        assert_eq!(names("BJÖRK post"), ["Airbag", "Post"]);
+        assert!(names("  ").is_empty());
+        let albums = [album("Album A", "x"), album("The Album B", "x"), album("Album B Live", "x"), album("Album B", "x")];
+        let order: Vec<_> = combine("album b", &albums, vec![])
+            .into_iter()
+            .map(|f| match f { Found::Album(a) => a.title, Found::Song(s) => s.title })
+            .collect();
+        assert_eq!(order, ["Album B", "Album B Live", "The Album B", "Album A"]);
     }
 }

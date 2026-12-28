@@ -1,6 +1,6 @@
 //! Drawing. Fits an 80x25 console and grows from there.
 use crate::{
-    app::{App, Play, View, mmss},
+    app::{App, Found, Play, View, mmss},
     plex::Track,
     queue::Repeat,
     theme::{Kind, Theme},
@@ -18,7 +18,7 @@ use unicode_width::UnicodeWidthStr;
 
 const HELP: &str = "\
  1 to 5 / Tab  Switch screens
- /             Search songs / filter albums
+ /             Search / filter albums
  Enter         Open / play song
  P             Play whole playlist or album
  S             Shuffle whole playlist or album
@@ -37,25 +37,29 @@ const HELP: &str = "\
 pub fn draw(f: &mut Frame, app: &mut App) {
     let t = app.theme;
     let area = f.area();
+    // Short windows give up the hints first, then the buttons, then the progress bar.
+    let controls = match area.height {
+        0..=6 => 1,
+        7..=13 => 2,
+        _ => 3,
+    };
     let [head, body, now, foot] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(3),
-        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(controls),
+        Constraint::Length((area.height >= 10) as u16),
     ])
     .areas(area);
+    header(f, app, head);
 
-    let mut tabs = vec![Span::styled(" plextui ", t.strong())];
-    for (n, (v, name)) in View::ALL.into_iter().enumerate() {
-        let s = if app.view == v { t.selected() } else { Style::new() };
-        tabs.extend([Span::raw(" "), Span::styled(format!(" {} {name} ", n + 1), s)]);
-    }
-    f.render_widget(Line::from(tabs), head);
-    let used = 68;
-    if head.width > used {
-        let name = t.text(&app.plex.server_name).into_owned();
-        let right = Rect { x: head.x + used, width: head.width - used, ..head };
-        f.render_widget(Line::styled(format!("{name} "), Style::new().fg(t.muted)).right_aligned(), right);
+    // Wide windows keep the cover in view beside whatever is being browsed.
+    app.cover_at = Rect::default();
+    let mut body = body;
+    if app.view != View::Now && app.queue.current().is_some() && body.width >= 130 && body.height >= 20 {
+        let side = (body.width / 3).min(body.height * 11 / 10).max(40);
+        let [l, r] = Layout::horizontal([Constraint::Min(0), Constraint::Length(side)]).areas(body);
+        body = l;
+        playing(f, app, r);
     }
 
     app.page = body.height.saturating_sub(2) as usize;
@@ -71,18 +75,24 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         (Some((s, bad, _)), _) => {
             Line::styled(format!(" {}", t.text(s)), Style::new().fg(if *bad { t.error } else { t.accent }))
         }
-        (_, View::Albums) if app.typing => hints(&t, "type to filter albums  Enter/Down go to list"),
+        (_, View::Albums) if app.typing => hints(&t, foot.width, "type to filter albums  Enter/Down go to list"),
         (_, View::Playlists | View::Albums) => {
             if app.shelf().is_some_and(|s| s.open.is_some()) {
-                hints(&t, "P play all  S shuffle all  Enter play from here  a queue  Esc back  ? help")
+                hints(&t, foot.width, "P play all  S shuffle all  Enter play from here  a queue  Esc back  ? help")
             } else {
-                hints(&t, "P play all  S shuffle all  Enter open  a queue  / find  ? help")
+                hints(&t, foot.width, "P play all  S shuffle all  Enter open  a queue  / find  ? help")
             }
         }
-        (_, View::Search) if app.typing => hints(&t, "type to search  Enter/Down go to results"),
-        (_, View::Search) => hints(&t, "Enter play  A play its album  e play next  a queue  / edit  ? help"),
-        (_, View::Now) => hints(&t, "Space pause  Left/Right skip  A play this album  3 queue  ? help"),
-        (_, View::Queue) => hints(&t, "Enter jump to song  d remove  J/K move  s shuffle  ? help"),
+        (_, View::Search) if app.typing => hints(&t, foot.width, "type to search  Enter/Down go to results"),
+        (_, View::Search) => {
+            let at = app.found_at.selected().and_then(|i| app.found.get(i));
+            hints(&t, foot.width, match at {
+                Some(Found::Album(_)) => "P play album  S shuffle it  Enter open  a queue  / edit  ? help",
+                _ => "Enter play  A play its album  e play next  a queue  / edit  ? help",
+            })
+        },
+        (_, View::Now) => hints(&t, foot.width, "Space pause  Left/Right skip  A play this album  3 queue  ? help"),
+        (_, View::Queue) => hints(&t, foot.width, "Enter jump to song  d remove  J/K move  s shuffle  ? help"),
     };
     f.render_widget(hint, foot);
 
@@ -102,8 +112,40 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-fn hints<'a>(t: &Theme, s: &'a str) -> Line<'a> {
-    Line::styled(format!(" {s}"), Style::new().fg(t.muted))
+/// As many whole hints as fit; they are separated by two spaces.
+fn hints(t: &Theme, width: u16, s: &str) -> Line<'static> {
+    let mut out = String::new();
+    for h in s.split("  ") {
+        if out.len() + h.len() + 2 <= width as usize {
+            out += if out.is_empty() { " " } else { "  " };
+            out += h;
+        }
+    }
+    Line::styled(out, Style::new().fg(t.muted))
+}
+
+fn header(f: &mut Frame, app: &App, area: Rect) {
+    let t = app.theme;
+    // Full names, or only numbers for the views that are not open.
+    let full: usize = View::ALL.iter().map(|v| v.1.len() + 5).sum();
+    let named = area.width as usize >= full + 9;
+    let mut spans = vec![];
+    if area.width >= 36 {
+        spans.push(Span::styled(" plextui ", t.strong()));
+    }
+    for (n, (v, name)) in View::ALL.into_iter().enumerate() {
+        let open = app.view == v;
+        let label = if named || open { format!(" {} {name} ", n + 1) } else { format!(" {} ", n + 1) };
+        spans.extend([Span::raw(" "), Span::styled(label, if open { t.selected() } else { Style::new() })]);
+    }
+    let line = Line::from(spans);
+    let used = line.width() as u16;
+    f.render_widget(line, area);
+    let name = t.text(&app.plex.server_name).into_owned();
+    if area.width as usize >= used as usize + name.width() + 2 {
+        let right = Rect { x: area.x + used, width: area.width - used, ..area };
+        f.render_widget(Line::styled(format!("{name} "), Style::new().fg(t.muted)).right_aligned(), right);
+    }
 }
 
 fn block<'a>(t: &Theme, title: &str) -> Block<'a> {
@@ -198,18 +240,28 @@ fn search(f: &mut Frame, app: &mut App, area: Rect) {
     if app.typing {
         f.set_cursor_position((top.x + 2 + shown.width() as u16, top.y + 1));
     }
-    f.render_widget(Paragraph::new(format!(" {shown}")).block(block(&t, "Find a song")), top);
+    f.render_widget(Paragraph::new(format!(" {shown}")).block(block(&t, "Find a song, album or artist")), top);
     if app.found.is_empty() {
         let text = match (app.searching, app.input.trim().is_empty()) {
             (true, _) => "Searching...",
-            (_, true) => "Type a song title or an artist.",
-            _ => "No songs found.",
+            (_, true) => "Type a song, an album or an artist.",
+            _ => "Nothing found.",
         };
-        return message(f, &t, rest, "Songs", text);
+        return message(f, &t, rest, "Results", text);
     }
-    let title = format!("Songs {} {}{}", t.dot, app.found.len(), if app.searching { " (searching)" } else { "" });
+    let albums = app.found.iter().filter(|x| matches!(x, Found::Album(_))).count();
+    let wait = if app.searching || app.loading { " (loading)" } else { "" };
+    let title = format!("{}, {}{wait}", count(albums, "album"), count(app.found.len() - albums, "song"));
     let w = rest.width.saturating_sub(2) as usize;
-    let r = rows(&app.found, &app.found_at, rest.height as usize, |_, x| ListItem::new(columns(&t, x, w)));
+    let r = rows(&app.found, &app.found_at, rest.height as usize, |_, x| match x {
+        Found::Song(s) => ListItem::new(columns(&t, s, w)),
+        Found::Album(a) => {
+            let year = a.year.map_or(String::new(), |y| format!(" ({y})"));
+            let name = format!("[Album] {}{year} - {}", a.title, a.artist);
+            let count = format!("{:>4} songs", a.count);
+            ListItem::new(format!("{}{count}", t.fit(&name, w.saturating_sub(count.len())))).style(Style::new().fg(t.accent))
+        }
+    });
     // While typing, no row is highlighted, so it is clear where keys go.
     let mut none = ListState::default();
     let at = if app.typing { &mut none } else { &mut app.found_at };
@@ -255,23 +307,37 @@ fn queue(f: &mut Frame, app: &mut App, area: Rect) {
 fn buttons(f: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
     let playing = app.state == Play::Playing;
-    let repeat = match app.queue.repeat {
-        Repeat::Off => "Repeat: off",
-        Repeat::All => "Repeat: all",
-        Repeat::One => "Repeat: one",
+    let names = |long: bool| {
+        let mut all = vec![
+            ("|<", KeyCode::Left, false),
+            (if playing { "Pause" } else { "Play " }, KeyCode::Char(' '), playing),
+            (">|", KeyCode::Right, false),
+            (if long { "Shuffle" } else { "Shuf" }, KeyCode::Char('s'), app.queue.shuffle),
+            (
+                match (app.queue.repeat, long) {
+                    (Repeat::Off, true) => "Repeat: off",
+                    (Repeat::All, true) => "Repeat: all",
+                    (Repeat::One, true) => "Repeat: one",
+                    (Repeat::Off, false) => "Rep",
+                    (Repeat::All, false) => "Rep all",
+                    (Repeat::One, false) => "Rep one",
+                },
+                KeyCode::Char('r'),
+                app.queue.repeat != Repeat::Off,
+            ),
+        ];
+        if matches!(app.view, View::Playlists | View::Albums) {
+            all.push((if long { "Play all" } else { "All" }, KeyCode::Char('P'), false));
+        }
+        all
     };
-    let mut all = vec![
-        ("|<", KeyCode::Left, false),
-        (if playing { "Pause" } else { "Play " }, KeyCode::Char(' '), playing),
-        (">|", KeyCode::Right, false),
-        ("Shuffle", KeyCode::Char('s'), app.queue.shuffle),
-        (repeat, KeyCode::Char('r'), app.queue.repeat != Repeat::Off),
-    ];
-    if app.shelf().is_some() {
-        all.push(("Play all", KeyCode::Char('P'), false));
+    let width = |all: &[(&str, KeyCode, bool)]| all.iter().map(|b| b.0.len() as u16 + 5).sum::<u16>();
+    let mut all = names(true);
+    if width(&all) > area.width {
+        all = names(false);
     }
     app.buttons.clear();
-    let total: u16 = all.iter().map(|b| b.0.len() as u16 + 5).sum();
+    let total = width(&all);
     let mut x = area.x + area.width.saturating_sub(total) / 2;
     for (label, key, on) in all {
         let r = Rect { x, width: label.len() as u16 + 4, ..area };
@@ -292,7 +358,7 @@ fn playing(f: &mut Frame, app: &mut App, area: Rect) {
         return message(f, &t, area, "Playing", "Nothing playing. Start a playlist, an album or a song.");
     };
     let tr = e.track.clone();
-    let area = area.inner(Margin::new(2, 1));
+    let area = area.inner(Margin::new(2.min(area.width / 20), (area.height >= 8) as u16));
     // Character cells are about twice as tall as they are wide.
     let cell = app.picker.as_ref().map(|p| p.font_size()).filter(|c| c.width > 0 && c.height > 0);
     let shape = cell.map_or(2.0, |c| c.height as f32 / c.width as f32);
@@ -308,6 +374,8 @@ fn playing(f: &mut Frame, app: &mut App, area: Rect) {
         let [a, b] = Layout::vertical([Constraint::Length(h), Constraint::Min(0)]).spacing(1).areas(area);
         (Rect { x: a.x + (a.width - w) / 2, width: w, ..a }, b)
     };
+    let (cover, info) = if cover.width < 10 || cover.height < 5 { (Rect::default(), area) } else { (cover, info) };
+    app.cover_at = cover;
     draw_cover(f, app, cover);
 
     let muted = Style::new().fg(t.muted);
@@ -355,6 +423,10 @@ fn draw_cover(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 /// Break text between words into at most `max` lines.
 fn wrap(s: &str, width: usize, max: usize) -> Vec<String> {
     let mut out = vec![String::new()];
@@ -378,14 +450,18 @@ fn wrap(s: &str, width: usize, max: usize) -> Vec<String> {
 
 fn now_playing(f: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
-    let [top, bottom, row] = Layout::vertical([Constraint::Length(1); 3]).areas(area);
-    buttons(f, app, row);
+    let line = |n: u16| Rect { y: area.y + n, height: 1, ..area };
+    let top = line(0);
+    app.buttons.clear();
+    if area.height > 2 {
+        buttons(f, app, line(2));
+    }
     let icon = match app.state {
         Play::Playing => t.play,
         Play::Paused => t.pause,
         Play::Stopped => t.stop,
     };
-    let modes = format!("vol {}% ", app.volume);
+    let modes = if area.width >= 36 { format!(" vol {}% ", app.volume) } else { String::new() };
     let [name, right] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(modes.len() as u16)]).areas(top);
     f.render_widget(Line::styled(modes, Style::new().fg(t.muted)), right);
@@ -401,6 +477,10 @@ fn now_playing(f: &mut Frame, app: &mut App, area: Rect) {
         ]),
         name,
     );
+    if area.height < 2 {
+        return;
+    }
+    let bottom = line(1);
     let pos = if app.state == Play::Stopped { 0 } else { app.position() };
     let (a, b) = (format!(" {} ", mmss(pos)), format!(" {} ", mmss(tr.duration_ms)));
     let w = (bottom.width as usize).saturating_sub(a.len() + b.len());
