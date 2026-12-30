@@ -1,19 +1,19 @@
 class Hifitty < Formula
   desc "Terminal music player for Plex, with gapless playback and album art"
   homepage "https://github.com/jazzyjamesgames/hifitty"
-  version "0.1.0"
+  version "0.1.0-1"
   license "GPL-3.0-only"
 
   depends_on :linux
 
   on_intel do
-    url "https://github.com/jazzyjamesgames/hifitty/releases/download/v0.1.0/hifitty-0.1.0-x86_64-linux.tar.gz"
-    sha256 "d6c58282700c32fefab1acad89310dd80b6654219892918fcef5433ec4554917"
+    url "https://github.com/jazzyjamesgames/hifitty/releases/download/v0.1.0-1/hifitty-0.1.0-1-x86_64-linux.tar.gz"
+    sha256 "7038fbee3bce04853143ba1aed87987d6cbcf1f8d23eeb1ab68922028d9ebc9e"
   end
 
   on_arm do
-    url "https://github.com/jazzyjamesgames/hifitty/releases/download/v0.1.0/hifitty-0.1.0-aarch64-linux.tar.gz"
-    sha256 "ddb1d4f31498acbac42105b52e764a3bed94b63e85c16b199b631faf4df5a01c"
+    url "https://github.com/jazzyjamesgames/hifitty/releases/download/v0.1.0-1/hifitty-0.1.0-1-aarch64-linux.tar.gz"
+    sha256 "ff45f8061553c22801aad56748c3acdff2c5928809ff08a4d13a66a44d654a66"
   end
 
   # A ready-made program that uses the system's own ALSA library, because Homebrew's
