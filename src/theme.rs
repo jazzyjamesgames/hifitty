@@ -3,7 +3,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     symbols::border,
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashSet};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -32,7 +32,47 @@ pub struct Theme {
     pub ellipsis: &'static str,
     /// A Linux console whose 16 colours we may redefine.
     pub own_palette: bool,
+    pub blocks: Blocks,
+    /// What the console font has, where that is known.
+    font: Option<&'static HashSet<char>>,
+    /// The font has no line-drawing characters.
+    plain_border: bool,
     truecolor: bool,
+}
+
+/// What a console font offers for drawing covers.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Blocks {
+    /// Two pixels in each character.
+    Half,
+    /// One pixel in each character, shaded with as many of ░▒▓█ as the font has.
+    Shades([bool; 4]),
+}
+
+pub const SHADES: [char; 4] = ['░', '▒', '▓', '█'];
+
+/// The characters in the font of the Linux console we are on, if we are on one.
+pub fn console_font() -> Option<HashSet<char>> {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Pair {
+        unicode: u16,
+        position: u16,
+    }
+    #[repr(C)]
+    struct Request {
+        count: u16,
+        entries: *mut Pair,
+    }
+    const GIO_UNIMAP: u32 = 0x4B66;
+    let mut pairs = vec![Pair::default(); u16::MAX as usize];
+    let mut r = Request { count: u16::MAX, entries: pairs.as_mut_ptr() };
+    // SAFETY: the kernel writes at most `count` entries, which is how many there is room for.
+    let done = unsafe { libc::ioctl(libc::STDOUT_FILENO, GIO_UNIMAP as _, &mut r) };
+    if done != 0 || r.count == 0 {
+        return None;
+    }
+    Some(pairs[..r.count as usize].iter().filter_map(|p| char::from_u32(p.unicode.into())).collect())
 }
 
 const ASCII_BORDER: border::Set = border::Set {
@@ -98,12 +138,34 @@ impl Theme {
             dot: if ascii { "-" } else { "·" },
             ellipsis: if rich { "…" } else { "~" },
             own_palette: kind == Kind::Console && std::env::var("TERM").is_ok_and(|t| t.starts_with("linux")),
+            blocks: Blocks::Half,
+            font: None,
+            plain_border: false,
             truecolor,
         }
     }
 
+    /// Avoid the symbols this console font lacks; the kernel would show a question mark or diamond.
+    pub fn use_font(&mut self, font: HashSet<char>) {
+        // There is only ever one of these, and it is needed until the end.
+        let font: &'static _ = Box::leak(Box::new(font));
+        self.font = Some(font);
+        let has = |c| font.contains(&c);
+        if !(has('▀') && has('▄')) {
+            self.blocks = Blocks::Shades(SHADES.map(has));
+        }
+        if !(has('█') && has('░')) {
+            (self.bar_full, self.bar_empty) = ("=", "-");
+        }
+        if !has('·') {
+            self.dot = "-";
+        }
+        self.plain_border = !['┌', '┐', '└', '┘', '─', '│'].into_iter().all(has);
+    }
+
     pub fn border(&self) -> border::Set<'static> {
         match self.kind {
+            Kind::Console if self.plain_border => ASCII_BORDER,
             Kind::Rich => border::ROUNDED,
             Kind::Console => border::PLAIN,
             Kind::Ascii => ASCII_BORDER,
@@ -152,8 +214,7 @@ impl Theme {
                 '×' => out.push('x'),
                 '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{3000}' => out.push(' '),
                 _ if c.width() == Some(0) => {}
-                // Latin-1 and Latin Extended-A are in the usual console fonts.
-                '\u{a1}'..='\u{17f}' if self.kind == Kind::Console => out.push(c),
+                _ if self.kind == Kind::Console && c.width() == Some(1) && self.font_has(c) => out.push(c),
                 _ => match unaccent(c) {
                     Some(b) => out.push(b),
                     None => out.extend(std::iter::repeat_n('?', c.width().unwrap_or(1))),
@@ -161,6 +222,14 @@ impl Theme {
             }
         }
         Cow::Owned(out)
+    }
+
+    fn font_has(&self, c: char) -> bool {
+        match self.font {
+            Some(f) => f.contains(&c),
+            // Latin-1 and Latin Extended-A are in the usual console fonts.
+            None => ('\u{a1}'..='\u{17f}').contains(&c),
+        }
     }
 
     /// Fit text into exactly `width` columns.
@@ -216,6 +285,21 @@ mod tests {
         assert_eq!(a.text("Björk Łódź"), "Bjork Lodz");
         assert!(a.text("Sigur Rós ( ) 椎名 ♥").is_ascii());
         assert_eq!(Theme::new(Kind::Rich).text("a\u{1b}[2Jb"), "a [2Jb");
+    }
+
+    #[test]
+    fn missing_symbols_are_avoided() {
+        let mut t = Theme::new(Kind::Console);
+        t.use_font("·█▀▄▒░┌┐└┘─│".chars().collect());
+        assert_eq!((t.blocks, t.bar_full, t.border()), (Blocks::Half, "█", border::PLAIN));
+        // Terminus, as many distributions ship it.
+        t.use_font("·█▒░┌┐└┘─│ж".chars().collect());
+        assert_eq!(t.text("жö椎"), "жo??");
+        assert_eq!((t.blocks, t.bar_full), (Blocks::Shades([true, true, false, true]), "█"));
+        t.use_font((' '..='~').collect());
+        assert_eq!(t.blocks, Blocks::Shades([false; 4]));
+        assert!(t.bar_full.is_ascii() && t.bar_empty.is_ascii() && t.dot.is_ascii());
+        assert_eq!(t.border(), ASCII_BORDER);
     }
 
     #[test]

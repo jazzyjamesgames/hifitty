@@ -17,7 +17,7 @@ use ratatui_image::{FilterType, Resize, StatefulImage};
 use unicode_width::UnicodeWidthStr;
 
 const HELP: &str = "\
- 1 to 5 / Tab  Switch screens
+\x201 to 5 / Tab  Switch screens
  /             Search / filter albums
  Enter         Open / play song
  P             Play whole playlist or album
@@ -97,10 +97,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     f.render_widget(hint, foot);
 
     if app.help {
-        let (w, h) = (52.min(area.width), 18.min(area.height));
+        let advice = app.font_advice.as_deref().map(|s| t.text(s).into_owned());
+        let wide = advice.as_ref().map_or(0, |s| s.len() as u16 + 4);
+        let (w, h) = (wide.max(52).min(area.width), (18 + 2 * (wide > 0) as u16).min(area.height));
         let r = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
+        let help = match advice {
+            Some(s) => format!("{HELP}\n\n {s}"),
+            None => HELP.to_string(),
+        };
         f.render_widget(Clear, r);
-        f.render_widget(Paragraph::new(HELP).block(block(&t, "Keys")), r);
+        f.render_widget(Paragraph::new(help).block(block(&t, "Keys")), r);
     }
 
     if t.own_palette {
@@ -419,7 +425,7 @@ fn draw_cover(f: &mut Frame, app: &mut App, area: Rect) {
             f.render_stateful_widget(image, area, proto);
         }
         (Kind::Ascii, _) => art.draw_ascii(area, f.buffer_mut()),
-        _ => art.draw_console(area, f.buffer_mut(), t.own_palette),
+        _ => art.draw_console(area, f.buffer_mut(), t.own_palette, t.blocks),
     }
 }
 

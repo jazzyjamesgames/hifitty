@@ -62,6 +62,8 @@ pub enum Play {
 }
 
 pub enum Msg {
+    /// A suggestion for the console font.
+    Font(String),
     Playlists(Result<Vec<Collection>>),
     Albums(Result<Vec<Collection>>),
     /// Songs of a playlist or album, and whether to shuffle-play or queue them right away.
@@ -143,6 +145,7 @@ pub struct App {
     pub picker: Option<ratatui_image::picker::Picker>,
     pub volume: u8,
     pub status: Option<(String, bool, Instant)>,
+    pub font_advice: Option<String>,
     pub loading: bool,
     pub quit: bool,
     /// Where the cover was last drawn.
@@ -210,6 +213,7 @@ impl App {
             picker: None,
             volume,
             status: None,
+            font_advice: None,
             loading: false,
             quit: false,
             cover_at: Rect::default(),
@@ -318,6 +322,11 @@ impl App {
     pub fn message(&mut self, m: Msg) {
         match m {
             Msg::Playlists(Ok(p)) => self.playlists.items = Some(p),
+            Msg::Font(s) => {
+                // Dated a little ahead, so it stays long enough to be written down.
+                self.status = Some((s.clone(), false, Instant::now() + Duration::from_secs(12)));
+                self.font_advice = Some(s);
+            }
             Msg::Albums(Ok(a)) => {
                 self.all_albums = a;
                 self.apply_filter();

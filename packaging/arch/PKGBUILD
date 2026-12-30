@@ -2,7 +2,7 @@
 # Not published yet: the source is a local archive made by make-source.sh.
 pkgname=hifitty
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Terminal music player for Plex, with gapless playback and album art'
 arch=(x86_64 aarch64 armv7h armv6h i686 powerpc64le powerpc64 powerpc)
 url='https://github.com/jazzyjamesgames/hifitty'

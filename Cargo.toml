@@ -1,6 +1,6 @@
 [package]
 name = "hifitty"
-version = "0.1.0"
+version = "0.1.0-1"
 edition = "2024"
 description = "Terminal music player for Plex, with gapless playback and album art"
 license = "GPL-3.0-only"
@@ -16,6 +16,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 symphonia = { version = "0.6.1", features = ["all"] }
 unicode-width = "0.2.3"
+libc = "0.2"
+flate2 = "1.1"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
 # 32-bit PowerPC has no 64-bit atomics of its own.
 portable-atomic = "1"

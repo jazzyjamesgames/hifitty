@@ -1,6 +1,7 @@
 mod app;
 mod art;
 mod audio;
+mod fonts;
 mod plex;
 mod queue;
 mod stream;
@@ -22,6 +23,7 @@ const USAGE: &str = "\
 hifitty - play music from a Plex Media Server in a terminal
 
   --ui rich|console|ascii   override how the terminal is drawn
+  --font                    suggest a font for this terminal and your language
   --server                  choose a different server
   --sign-out                forget the Plex account on this machine
   --version, --help
@@ -43,6 +45,10 @@ fn main() -> Result<()> {
                 }
             }
             "--server" => choose = true,
+            "--font" => {
+                println!("{}", fonts::advice(kind));
+                return Ok(());
+            }
             "--sign-out" => {
                 let mut c = Config::load()?;
                 (c.token, c.server_id) = (None, None);
@@ -68,7 +74,17 @@ fn main() -> Result<()> {
     let (audio_tx, audio_rx) = mpsc::channel();
     let audio = audio::Audio::start(audio_tx, cache.clone())?;
     let (tx, rx) = mpsc::channel();
-    let mut app = App::new(Theme::new(kind), plex, cfg, audio, cache, tx);
+    let mut look = Theme::new(kind);
+    if let Some(font) = theme::console_font().filter(|_| kind == Kind::Console) {
+        look.use_font(font);
+        // Reading all the fonts takes a while on a slow computer.
+        let tx = tx.clone();
+        std::thread::spawn(move || fonts::short_advice().map(|s| tx.send(app::Msg::Font(s))));
+    }
+    if std::env::var_os("HIFITTY_NO_HALF_BLOCKS").is_some() {
+        look.blocks = theme::Blocks::Shades([true, true, false, true]);
+    }
+    let mut app = App::new(look, plex, cfg, audio, cache, tx);
 
     let mut term = ratatui::init();
     if app.theme.own_palette {

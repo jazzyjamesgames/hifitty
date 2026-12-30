@@ -827,6 +827,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hifitty"
+version = "0.1.0-1"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "flate2",
+ "image",
+ "libc",
+ "portable-atomic",
+ "rand 0.10.5",
+ "ratatui",
+ "ratatui-image",
+ "rtrb",
+ "rubato",
+ "rustls",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "unicode-width",
+ "ureq",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1728,27 +1751,6 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
-
-[[package]]
-name = "hifitty"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "cpal",
- "image",
- "portable-atomic",
- "rand 0.10.5",
- "ratatui",
- "ratatui-image",
- "rtrb",
- "rubato",
- "rustls",
- "serde",
- "serde_json",
- "symphonia",
- "unicode-width",
- "ureq",
-]
 
 [[package]]
 name = "png"

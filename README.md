@@ -77,6 +77,19 @@ Environment variables:
 - `HIFITTY_SOUND_MS`: how much sound to keep ready, in milliseconds (170). Raise it if a slow
   computer crackles.
 - `HIFITTY_SOUND_16BIT=1`: send 16-bit sound, which is less work for a slow computer.
+- `HIFITTY_NO_HALF_BLOCKS=1`: draw covers without half-block characters. hifitty checks the
+  console's font by itself, but it cannot do that over SSH.
+
+## Fonts
+
+`hifitty --font` suggests a font for the terminal you are in and your language, chosen from
+the fonts already installed.
+
+On the Linux console, hifitty also says at the start, and in the help (`?`), when a better font
+is installed. Many console fonts, including most of Debian's, lack the half blocks used for
+sharp covers. hifitty then draws covers with half the detail. For example,
+`Vietnamese-Terminus16` has them on Debian, along with the Western European letters.
+hifitty never changes the font itself.
 
 ## License
 

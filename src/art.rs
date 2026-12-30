@@ -1,4 +1,5 @@
 //! Album covers: choosing colours from them, and drawing them on a 16-colour console.
+use crate::theme::{Blocks, SHADES};
 use image::{DynamicImage, imageops::FilterType};
 use ratatui::{
     buffer::Buffer,
@@ -156,11 +157,15 @@ impl Art {
         Art { thumb, img, palette, proto: None, cells: None }
     }
 
-    /// Draw with half blocks. `real` means the console palette is loaded; otherwise the same
+    /// Draw with block characters. `real` means the console palette is loaded; otherwise the same
     /// colours are given directly, which previews the console look in a terminal emulator.
-    pub fn draw_console(&mut self, area: Rect, buf: &mut Buffer, real: bool) {
+    pub fn draw_console(&mut self, area: Rect, buf: &mut Buffer, real: bool, blocks: Blocks) {
         if self.cells.as_ref().is_none_or(|c| (c.0, c.1) != (area.width, area.height)) {
-            self.cells = Some((area.width, area.height, half_blocks(&self.img, &self.palette, area)));
+            let cells = match blocks {
+                Blocks::Half => half_blocks(&self.img, &self.palette, area),
+                Blocks::Shades(has) => shades(&self.img, &self.palette, area, has),
+            };
+            self.cells = Some((area.width, area.height, cells));
         }
         let p = &self.palette.0;
         let color = |i: u8| {
@@ -243,6 +248,52 @@ fn half_blocks(img: &DynamicImage, p: &Palette, area: Rect) -> Vec<(char, u8, u8
     out
 }
 
+/// For fonts without half blocks: each cell is one pixel, a plain colour or a mix of two.
+fn shades(img: &DynamicImage, p: &Palette, area: Rect, has: [bool; 4]) -> Vec<(char, u8, u8)> {
+    let (w, h) = (area.width as usize, area.height as usize);
+    let small = img.resize_exact(w as u32, h as u32, FilterType::Triangle).to_rgb8();
+    let mut px: Vec<[f32; 3]> = small.pixels().map(|p| floats(p.0)).collect();
+    let labs = p.0.map(|c| lab(floats(c)));
+
+    // Everything a cell can look like: how it is drawn, its overall colour, and how grainy it is.
+    let mut looks = vec![];
+    for bg in 0..8 {
+        looks.push(((' ', TEXT as u8, bg as u8), floats(p.0[bg]), 0.0));
+    }
+    for (c, part) in SHADES.into_iter().zip([0.25f32, 0.5, 0.75, 1.0]).zip(has).filter(|x| x.1).map(|x| x.0) {
+        for fg in (0..16).filter(|&f| f != ERROR) {
+            for bg in 0..if part == 1.0 { 1 } else { 8 } {
+                // Light from neighbouring dots adds up, so mix light rather than numbers.
+                let mix = std::array::from_fn(|k| {
+                    let light = |i: usize| (p.0[i][k] as f32).powf(2.2);
+                    (light(fg) * part + light(bg) * (1.0 - part)).powf(1.0 / 2.2)
+                });
+                let grain = if part == 1.0 { 0.0 } else { dist(labs[fg], labs[bg]) * 0.04 };
+                looks.push(((c, fg as u8, bg as u8), mix, grain));
+            }
+        }
+    }
+    let looks: Vec<_> = looks.into_iter().map(|(cell, c, grain)| (cell, c, lab(c), grain)).collect();
+
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let want = px[y * w + x].map(|v| v.clamp(0.0, 255.0));
+            let l = lab(want);
+            let score = |i: &(_, _, Lab, f32)| dist(l, i.2) + i.3;
+            let best = looks.iter().min_by(|a, b| score(a).total_cmp(&score(b))).unwrap();
+            for (dx, dy, part) in [(1, 0, 7.0), (-1, 1, 3.0), (0, 1, 5.0), (1, 1, 1.0)] {
+                let (nx, ny) = (x as isize + dx, y + dy);
+                if nx >= 0 && (nx as usize) < w && ny < h {
+                    (0..3).for_each(|k| px[ny * w + nx as usize][k] += (want[k] - best.1[k]) * 0.7 * part / 16.0);
+                }
+            }
+            out.push(best.0);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +319,17 @@ mod tests {
         let cells = half_blocks(&cover(), &p, Rect::new(0, 0, 40, 20));
         assert_eq!(cells.len(), 800);
         assert!(cells.iter().all(|c| c.2 < 8 && c.1 < 16));
+    }
+
+    #[test]
+    fn shades_use_only_what_the_font_has() {
+        let p = Palette::from_cover(&cover());
+        for has in [[true, true, false, true], [false; 4], [true; 4]] {
+            let cells = shades(&cover(), &p, Rect::new(0, 0, 40, 20), has);
+            assert_eq!(cells.len(), 800);
+            assert!(cells.iter().all(|c| c.2 < 8 && c.1 < 16));
+            assert!(cells.iter().all(|c| c.0 == ' ' || SHADES.iter().zip(has).any(|(s, h)| h && *s == c.0)));
+        }
     }
 
     #[test]
