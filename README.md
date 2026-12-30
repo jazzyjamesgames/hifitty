@@ -16,7 +16,24 @@ ordinary terminal windows and on the plain Linux console (TTY), without a deskto
 
 The pictures show the Linux console, with made-up songs.
 
-## Build
+## Install
+
+hifitty runs on Linux. With [Homebrew](https://brew.sh), on 64-bit PCs and 64-bit ARM:
+
+    brew install jazzyjamesgames/tap/hifitty
+
+Or get a file from the [latest release](https://github.com/jazzyjamesgames/hifitty/releases/latest):
+
+- **Any distribution:** most PCs need the file ending in `x86_64-linux.tar.gz`. There are also
+  files for 32-bit PCs, ARM and PowerPC. Unpack it and run `./hifitty` inside. It needs glibc
+  2.35 or newer (Debian 12, Ubuntu 22.04) and the ALSA library (`libasound.so.2`).
+- **Arch Linux:** install the `.pkg.tar.zst` file with `sudo pacman -U`.
+
+If there is no sound on a system with PipeWire or PulseAudio, install its ALSA plugin:
+`pipewire-alsa`, or `libasound2-plugins` (Debian, Ubuntu), `alsa-plugins-pulseaudio`
+(Fedora) or `pulseaudio-alsa` (Arch Linux).
+
+## Build it yourself
 
 You need Linux, a recent [Rust](https://rustup.rs), a C compiler, `pkg-config` and the ALSA
 development files:
@@ -31,10 +48,6 @@ Then, in this folder:
 
     cargo build --release
     ./target/release/hifitty
-
-If there is no sound on a system with PipeWire or PulseAudio, install its ALSA plugin:
-`pipewire-alsa`, or `libasound2-plugins` (Debian, Ubuntu), `alsa-plugins-pulseaudio`
-(Fedora) or `pulseaudio-alsa` (Arch Linux).
 
 `packaging/build-all.sh` builds and tests for x86-64, 32-bit x86, ARM and PowerPC in a
 container. x86-64 is the main target.
