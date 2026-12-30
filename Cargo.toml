@@ -2,6 +2,8 @@
 name = "hifitty"
 version = "0.1.0"
 edition = "2024"
+description = "Terminal music player for Plex, with gapless playback and album art"
+license = "GPL-3.0-only"
 
 [dependencies]
 anyhow = "1.0.105"
